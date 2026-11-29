@@ -1015,14 +1015,169 @@ namespace CanonBridge
             return altMatch ?? fuzzyMatch;
         }
 
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateDC(string lpszDriver, string lpszDevice, string lpszOutput, IntPtr lpInitData);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern int GetDeviceCaps(IntPtr hdc, int index);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DOCINFO
+        {
+            public int cbSize;
+            public string lpszDocName;
+            public string lpszOutput;
+            public string lpszDatatype;
+            public int fwType;
+        }
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int StartDoc(IntPtr hdc, ref DOCINFO di);
+
+        [DllImport("gdi32.dll")]
+        private static extern int StartPage(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern int EndPage(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern int EndDoc(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern int AbortDoc(IntPtr hdc);
+
+        // Prints through a raw GDI device context created directly from the driver DEVMODE so that
+        // .NET PrintDocument can never rewrite the media (PR (4x6) x 2) / cutter fields afterwards.
+        private static bool PrintViaGdi(Image img, string printerName, byte[] dev, bool imgIsLandscape)
+        {
+            IntPtr hDev = Marshal.AllocHGlobal(dev.Length);
+            IntPtr hdc = IntPtr.Zero;
+            try
+            {
+                Marshal.Copy(dev, 0, hDev, dev.Length);
+                hdc = CreateDC("WINSPOOL", printerName, null, hDev);
+                if (hdc == IntPtr.Zero)
+                {
+                    Log("PrintViaGdi: CreateDC failed err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                int pw = GetDeviceCaps(hdc, 110); // PHYSICALWIDTH
+                int ph = GetDeviceCaps(hdc, 111); // PHYSICALHEIGHT
+                int dpiX = GetDeviceCaps(hdc, 88); // LOGPIXELSX
+                if (pw <= 0 || ph <= 0)
+                {
+                    Log("PrintViaGdi: invalid physical size " + pw + "x" + ph);
+                    return false;
+                }
+
+                var di = new DOCINFO();
+                di.cbSize = Marshal.SizeOf(typeof(DOCINFO));
+                di.lpszDocName = "Photobooth Print";
+                if (StartDoc(hdc, ref di) <= 0)
+                {
+                    Log("PrintViaGdi: StartDoc failed err=" + Marshal.GetLastWin32Error());
+                    return false;
+                }
+
+                try
+                {
+                    if (StartPage(hdc) <= 0) throw new Exception("StartPage failed err=" + Marshal.GetLastWin32Error());
+                    using (Graphics g = Graphics.FromHdc(hdc))
+                    {
+                        g.PageUnit = GraphicsUnit.Pixel;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.SmoothingMode = SmoothingMode.HighQuality;
+                        g.CompositingQuality = CompositingQuality.HighQuality;
+
+                        bool pageIsLandscape = pw > ph;
+                        Image drawImg = img;
+                        bool rotated = false;
+                        if (pageIsLandscape != imgIsLandscape)
+                        {
+                            drawImg = (Image)img.Clone();
+                            drawImg.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                            rotated = true;
+                        }
+                        try
+                        {
+                            Color bg = Color.White;
+                            var bmp = drawImg as Bitmap;
+                            if (bmp != null && bmp.Width > 4 && bmp.Height > 4) bg = bmp.GetPixel(2, 2);
+                            using (var bgBrush = new SolidBrush(bg))
+                            {
+                                g.FillRectangle(bgBrush, 0, 0, pw, ph);
+                            }
+                            int insetX = Math.Max(4, (int)Math.Round(pw * 0.015));
+                            int insetY = Math.Max(4, (int)Math.Round(ph * 0.012));
+                            var target = new Rectangle(insetX, insetY, Math.Max(10, pw - insetX * 2), Math.Max(10, ph - insetY * 2));
+                            g.DrawImage(drawImg, target);
+                        }
+                        finally
+                        {
+                            if (rotated) drawImg.Dispose();
+                        }
+                    }
+                    EndPage(hdc);
+                    EndDoc(hdc);
+                }
+                catch (Exception inner)
+                {
+                    Log("PrintViaGdi: page error, aborting doc: " + inner.Message);
+                    AbortDoc(hdc);
+                    return false;
+                }
+
+                Log("PrintViaGdi OK '" + printerName + "' page=" + pw + "x" + ph + "px dpi=" + dpiX);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("PrintViaGdi exception: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                if (hdc != IntPtr.Zero) DeleteDC(hdc);
+                Marshal.FreeHGlobal(hDev);
+            }
+        }
+
         private static bool TryApplyDnpPrintTicket(PrintDocument pd, string printerName, bool imgIsLandscape, bool isStrip)
+        {
+            byte[] dev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip);
+            if (dev == null) return false;
+            IntPtr hDev = Marshal.AllocHGlobal(dev.Length);
+            try
+            {
+                Marshal.Copy(dev, 0, hDev, dev.Length);
+                pd.PrinterSettings.SetHdevmode(hDev);
+                pd.DefaultPageSettings.SetHdevmode(hDev);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log("SetHdevmode fallback failed: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(hDev);
+            }
+        }
+
+        private static byte[] BuildDnpDevMode(string printerName, bool imgIsLandscape, bool isStrip)
         {
             try
             {
                 using (var ps = new LocalPrintServer())
                 using (var pq = ps.GetPrintQueue(printerName))
                 {
-                    if (pq == null || pq.UserPrintTicket == null) return false;
+                    if (pq == null || pq.UserPrintTicket == null) return null;
 
                     string capXmlStr;
                     using (var capStream = pq.GetPrintCapabilitiesAsXml())
@@ -1071,31 +1226,21 @@ namespace CanonBridge
                     }
 
                     ValidationResult res = pq.MergeAndValidatePrintTicket(pq.UserPrintTicket, editedPt);
+                    byte[] devBytes;
                     using (var conv = new PrintTicketConverter(printerName, pq.ClientPrintSchemaVersion))
                     {
-                        byte[] devBytes = conv.ConvertPrintTicketToDevMode(res.ValidatedPrintTicket, BaseDevModeType.UserDefault);
-                        IntPtr hDev = Marshal.AllocHGlobal(devBytes.Length);
-                        try
-                        {
-                            Marshal.Copy(devBytes, 0, hDev, devBytes.Length);
-                            pd.PrinterSettings.SetHdevmode(hDev);
-                            pd.DefaultPageSettings.SetHdevmode(hDev);
-                        }
-                        finally
-                        {
-                            Marshal.FreeHGlobal(hDev);
-                        }
+                        devBytes = conv.ConvertPrintTicketToDevMode(res.ValidatedPrintTicket, BaseDevModeType.UserDefault);
                     }
 
-                    Log("Applied DNP PrintTicket '" + printerName + "' (strip=" + isStrip + "): Media=" + (mediaOptionName ?? "default")
-                        + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName);
-                    return true;
+                    Log("Built DNP DEVMODE '" + printerName + "' (strip=" + isStrip + "): Media=" + (mediaOptionName ?? "default")
+                        + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName + " bytes=" + devBytes.Length);
+                    return devBytes;
                 }
             }
             catch (Exception ex)
             {
                 Log("PrintTicket fallback (" + printerName + "): " + ex.Message);
-                return false;
+                return null;
             }
         }
 
@@ -1169,6 +1314,12 @@ namespace CanonBridge
                 bool imgIsLandscape = img.Width > img.Height;
                 for (int i = 0; i < copies; i++)
                 {
+                    byte[] rawDev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip);
+                    if (rawDev != null && PrintViaGdi(img, printerName, rawDev, imgIsLandscape))
+                    {
+                        continue;
+                    }
+
                     using (var pd = new PrintDocument())
                     {
                         pd.PrinterSettings.PrinterName = printerName;
