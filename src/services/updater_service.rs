@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,20 +60,20 @@ impl UpdaterService {
             Ok(r) => r,
             Err(e) => {
                 warn!("Update check failed or offline: {:?}", e);
-                return Ok(None);
+                anyhow::bail!("Update check failed or offline: {}", e);
             }
         };
 
         if !resp.status().is_success() {
             warn!("Update check server responded with status: {}", resp.status());
-            return Ok(None);
+            anyhow::bail!("Update server returned HTTP {}", resp.status());
         }
 
         let text = match resp.text().await {
             Ok(t) => t,
             Err(e) => {
                 warn!("Failed to read update response text: {:?}", e);
-                return Ok(None);
+                anyhow::bail!("Failed to read update response: {}", e);
             }
         };
 
@@ -83,7 +83,7 @@ impl UpdaterService {
             Ok(v) => v,
             Err(e) => {
                 warn!("Failed to parse version.json: {:?} (payload: {})", e, clean_text);
-                return Ok(None);
+                anyhow::bail!("Invalid update metadata: {}", e);
             }
         };
 
@@ -125,21 +125,24 @@ impl UpdaterService {
         let current_dir = current_exe.parent().unwrap_or(Path::new("."));
         let new_exe = current_dir.join("Photobooth-RS.exe.new");
 
-        let mut file = fs::File::create(&new_exe)?;
+        let mut file = tokio::fs::File::create(&new_exe).await?;
         while let Some(chunk) = resp.chunk().await? {
-            file.write_all(&chunk)?;
+            file.write_all(&chunk).await?;
             downloaded += chunk.len() as u64;
             let progress = (downloaded as f32 / total_size as f32).min(1.0);
             progress_cb(progress);
         }
-        file.flush()?;
+        file.flush().await?;
+        file.shutdown().await?;
         drop(file);
 
         info!("Update downloaded successfully to {:?}", new_exe);
         progress_cb(1.0);
 
-        // Execute self-replace and restart via Windows helper script
-        Self::execute_windows_restart(&current_exe, &new_exe)?;
+        // Execute self-replace and restart via Windows helper script off Tokio async worker
+        tokio::task::spawn_blocking(move || Self::execute_windows_restart(&current_exe, &new_exe))
+            .await
+            .map_err(|e| anyhow::anyhow!("Update restart task panicked: {}", e))??;
 
         Ok(())
     }

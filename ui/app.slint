@@ -1,15 +1,17 @@
-import { Theme, GalleryPhotoItem } from "theme.slint";
+import { Theme, EventListItem, TemplateSlotItem, EventHistoryItem, EventTemplateItem, SnapGuideResult } from "theme.slint";
 import { AnimatedButton } from "components/animated_button.slint";
 import { FlashOverlay } from "components/flash_overlay.slint";
+import { EventHubView } from "views/event_hub_view.slint";
 import { IdleView } from "views/idle_view.slint";
 import { CaptureView } from "views/capture_view.slint";
 import { ProcessingView } from "views/processing_view.slint";
 import { ResultView } from "views/result_view.slint";
 import { AdminModal } from "views/admin_modal.slint";
 
-export { GalleryPhotoItem }
+export { EventListItem, TemplateSlotItem, EventHistoryItem, EventTemplateItem, SnapGuideResult }
 
 export enum AppState {
+    EventHub,
     Idle,
     Capture,
     Processing,
@@ -18,7 +20,7 @@ export enum AppState {
 }
 
 export component AppWindow inherits Window {
-    title: "Photobooth RS - Pro Kiosk";
+    title: "Poketbooth - Pro Kiosk";
     icon: @image-url("../assets/icons/app_icon.png");
     min-width: 1280px;
     min-height: 720px;
@@ -26,7 +28,7 @@ export component AppWindow inherits Window {
     background: Theme.background;
 
     // Public Root Properties required by PRD
-    in-out property <AppState> current_state: AppState.Idle;
+    in-out property <AppState> current_state: AppState.EventHub;
     in-out property <image> live_view_image;
     in-out property <image> composite_result_image;
     in-out property <image> qr_code_image;
@@ -46,11 +48,56 @@ export component AppWindow inherits Window {
     in-out property <bool> allow_guest_layout_choice: true;
     in-out property <bool> auto_print_enabled: true;
     in-out property <bool> is_printing_busy: false;
-    in-out property <[GalleryPhotoItem]> gallery_items: [];
+    in-out property <bool> is_launching_booth: false;
+    in-out property <bool> is_session_transitioning: false;
+    in-out property <bool> is_testing_camera: false;
+    in-out property <bool> is_testing_printer: false;
+    in-out property <bool> is_importing_template: false;
+    in-out property <bool> is_saving_settings: false;
+    in-out property <bool> is_creating_template: false;
+    in-out property <bool> is_deleting_template: false;
+    in-out property <string> new_event_name: "";
+    in-out property <bool> show_new_event_name_error: false;
+    in-out property <bool> event_show_archived_tab: false;
+    in-out property <string> event_search_query: "";
+
+    // Event Hub & Template Editor properties
+    in-out property <[EventListItem]> event_list: [];
+    in-out property <string> selected_event_id: "";
+    in-out property <string> active_event_name: "";
+    in-out property <string> active_event_folder: "";
+    in-out property <string> active_paper_size: "4R";
+    in-out property <string> active_orientation: "Landscape";
+    in-out property <string> active_template_name: "";
+    in-out property <string> active_template_overlay: "";
+    in-out property <int> template_canvas_width: 1800;
+    in-out property <int> template_canvas_height: 1200;
+    in-out property <image> template_preview_image;
+    in-out property <[TemplateSlotItem]> template_slots: [];
+    in-out property <[EventTemplateItem]> event_templates: [];
+    in-out property <int> active_template_count: 2;
+    in-out property <bool> active_event_archived: false;
+    in-out property <int> event_page: 0;
+    in-out property <int> event_total_pages: 1;
+    in-out property <int> event_total_filtered: 0;
+    in-out property <bool> hw_warning_visible: false;
+    in-out property <bool> hw_camera_ok: true;
+    in-out property <string> hw_camera_text: "";
+    in-out property <bool> hw_printer_ok: true;
+    in-out property <string> hw_printer_text: "";
+    in-out property <int> selected_template_box: 0;
+    in-out property <bool> admin_show_template_editor: false;
+
+    // Event History properties
+    in-out property <[EventHistoryItem]> event_history_items: [];
+    in-out property <int> selected_history_index: -1;
+    in-out property <image> history_preview_image;
+    in-out property <image> history_qr_image;
 
     // Software Version & In-App Auto-Update properties
     in-out property <string> app_version: "v0.1.0";
     in-out property <bool> is_checking_update: false;
+    in-out property <bool> is_applying_update: false;
     in-out property <bool> update_available: false;
     in-out property <string> update_version_string: "";
     in-out property <string> update_status_text: "";
@@ -58,41 +105,155 @@ export component AppWindow inherits Window {
 
     // Internal state for admin PIN keypad
     property <string> admin_entered_pin: "";
-    property <int> admin_tap_counter: 0;
 
     // Public Callbacks required by PRD
     callback start_session();
+    callback cancel_session();
     callback print_current_session();
     callback finish_session();
     callback retake_session();
     callback admin_unlock(string);
     callback save_settings(bool, string, string, int, bool, bool);
     callback select_template_live(string);
-    callback refresh_gallery();
-    callback print_gallery_item(string, bool);
     callback test_camera();
     callback test_printer();
     callback check_for_updates();
     callback apply_update();
 
+    // Event Hub & Template Editor callbacks
+    callback create_event(string, string, string);
+    callback select_event(string);
+    callback launch_event(string);
+    callback force_launch_event(string);
+    callback toggle_archive_event(string);
+    callback delete_event(string);
+    callback filter_events(string, bool, int);
+    callback return_to_event_hub();
+    callback set_paper_and_orientation(string, string);
+    callback open_template_editor();
+    callback import_template_png();
+    callback set_box_photo(int, int);
+    callback update_box_rect(int, int, int, int, int);
+    callback preview_drag_box(int, int, int, int, int, bool, bool) -> SnapGuideResult;
+    callback sync_boxes_from_first();
+    callback duplicate_box_set();
+    callback reset_template_preset();
+    callback create_event_template();
+    callback select_event_template(string);
+    callback delete_event_template(string);
+    callback load_event_history(string);
+    callback select_history_session(string, string);
+    callback open_event_folder(string);
+    callback open_file_in_viewer(string);
+    callback reprint_history_item(string, bool);
+
     // View Routing
-    if root.current_state == AppState.Idle : IdleView {
+    if root.current_state == AppState.EventHub : EventHubView {
         width: 100%;
         height: 100%;
-        active_template_id: root.active_template_id;
-        allow_guest_layout_choice: root.allow_guest_layout_choice;
-        select_template(id) => {
-            root.active_template_id = id;
-            root.select_template_live(id);
+        event_list: root.event_list;
+        selected_event_id: root.selected_event_id;
+        active_event_name: root.active_event_name;
+        active_event_folder: root.active_event_folder;
+        active_paper_size: root.active_paper_size;
+        active_orientation: root.active_orientation;
+        active_template_count: root.active_template_count;
+        active_event_archived: root.active_event_archived;
+        event_page: root.event_page;
+        event_total_pages: root.event_total_pages;
+        event_total_filtered: root.event_total_filtered;
+        hw_warning_visible <=> root.hw_warning_visible;
+        hw_camera_ok: root.hw_camera_ok;
+        hw_camera_text: root.hw_camera_text;
+        hw_printer_ok: root.hw_printer_ok;
+        hw_printer_text: root.hw_printer_text;
+        status_message: root.status_message;
+        app_version: root.app_version;
+        is_printing_busy: root.is_printing_busy;
+        is_launching_booth: root.is_launching_booth;
+        new_event_name <=> root.new_event_name;
+        show_name_error <=> root.show_new_event_name_error;
+        show_archived_tab <=> root.event_show_archived_tab;
+        search_query <=> root.event_search_query;
+        event_history_items: root.event_history_items;
+        selected_history_index <=> root.selected_history_index;
+        history_preview_image: root.history_preview_image;
+        history_qr_image: root.history_qr_image;
+
+        create_event(name, paper, orient) => {
+            root.create_event(name, paper, orient);
         }
-        start_session => {
-            root.start_session();
+        select_event(id) => {
+            root.select_event(id);
+        }
+        launch_event(id) => {
+            root.is_launching_booth = true;
+            root.launch_event(id);
+        }
+        force_launch_event(id) => {
+            root.is_launching_booth = true;
+            root.force_launch_event(id);
+        }
+        toggle_archive_event(id) => {
+            root.toggle_archive_event(id);
+        }
+        delete_event(id) => {
+            root.delete_event(id);
+        }
+        filter_events(q, arch, p) => {
+            root.filter_events(q, arch, p);
+        }
+        open_template_for_event => {
+            root.admin_entered_pin = "";
+            root.admin_unlocked = true;
+            root.status_message = "";
+            root.admin_show_template_editor = true;
+            root.open_template_editor();
+            root.current_state = AppState.Admin;
         }
         open_admin => {
             root.admin_entered_pin = "";
             root.admin_unlocked = true;
             root.status_message = "";
+            root.admin_show_template_editor = false;
             root.current_state = AppState.Admin;
+        }
+        load_event_history(id) => {
+            root.load_event_history(id);
+        }
+        select_history_session(comp, url) => {
+            root.select_history_session(comp, url);
+        }
+        open_event_folder(id) => {
+            root.open_event_folder(id);
+        }
+        open_file_in_viewer(p) => {
+            root.open_file_in_viewer(p);
+        }
+        reprint_history_item(p, is_strip) => {
+            root.is_printing_busy = true;
+            root.reprint_history_item(p, is_strip);
+        }
+    }
+
+    if root.current_state == AppState.Idle : IdleView {
+        width: 100%;
+        height: 100%;
+        active_template_id: root.active_template_id;
+        allow_guest_layout_choice: root.allow_guest_layout_choice;
+        event_templates: root.event_templates;
+        status_message: root.status_message;
+        is_session_transitioning: root.is_session_transitioning;
+        select_template(id) => {
+            root.active_template_id = id;
+            root.select_template_live(id);
+        }
+        start_session => {
+            root.is_session_transitioning = true;
+            root.start_session();
+        }
+        back_to_events => {
+            root.return_to_event_hub();
         }
     }
 
@@ -102,6 +263,9 @@ export component AppWindow inherits Window {
         live_view_image: root.live_view_image;
         countdown_value: root.countdown_value;
         current_shot: root.current_shot;
+        cancel_session => {
+            root.cancel_session();
+        }
         total_shots: root.total_shots;
         active_slot_aspect: root.active_slot_aspect;
         status_message: root.status_message;
@@ -122,15 +286,19 @@ export component AppWindow inherits Window {
         status_message: root.status_message;
         auto_return_seconds: root.auto_return_seconds;
         is_printing_busy: root.is_printing_busy;
+        is_session_transitioning: root.is_session_transitioning;
         auto_print_enabled: root.auto_print_enabled;
 
         print_session => {
+            root.is_printing_busy = true;
             root.print_current_session();
         }
         finish_session => {
+            root.is_session_transitioning = true;
             root.finish_session();
         }
         retake_session => {
+            root.is_session_transitioning = true;
             root.retake_session();
         }
     }
@@ -141,19 +309,37 @@ export component AppWindow inherits Window {
         is_unlocked: root.admin_unlocked;
         is_hardware_mode: root.is_hardware_mode;
         active_template_id: root.active_template_id;
+        active_event_name: root.active_event_name;
+        active_paper_size: root.active_paper_size;
+        active_orientation: root.active_orientation;
+        active_template_name: root.active_template_name;
+        active_template_overlay: root.active_template_overlay;
+        template_canvas_width: root.template_canvas_width;
+        template_canvas_height: root.template_canvas_height;
+        template_preview_image: root.template_preview_image;
+        template_slots: root.template_slots;
+        event_templates: root.event_templates;
+        selected_template_box <=> root.selected_template_box;
+        show_template_editor <=> root.admin_show_template_editor;
         printer_name: root.printer_name;
         countdown_sec: root.countdown_seconds_setting;
         allow_guest_layout_choice: root.allow_guest_layout_choice;
         auto_print_enabled: root.auto_print_enabled;
-        gallery_items: root.gallery_items;
         entered_pin: root.admin_entered_pin;
         status_message: root.status_message;
         app_version: root.app_version;
         is_checking_update: root.is_checking_update;
+        is_applying_update: root.is_applying_update;
         update_available: root.update_available;
         update_version_string: root.update_version_string;
         update_status_text: root.update_status_text;
         update_progress: root.update_progress;
+        is_testing_camera: root.is_testing_camera;
+        is_testing_printer: root.is_testing_printer;
+        is_importing_template: root.is_importing_template;
+        is_saving_settings: root.is_saving_settings;
+        is_creating_template: root.is_creating_template;
+        is_deleting_template: root.is_deleting_template;
 
         pin_digit_pressed(d) => {
             root.admin_entered_pin = root.admin_entered_pin + d;
@@ -170,20 +356,42 @@ export component AppWindow inherits Window {
         toggle_guest_layout_choice => {
             root.allow_guest_layout_choice = !root.allow_guest_layout_choice;
         }
-        toggle_auto_print => {
-            root.auto_print_enabled = !root.auto_print_enabled;
+        set_paper_and_orientation(p, o) => {
+            root.set_paper_and_orientation(p, o);
         }
-        set_template(id) => {
-            root.active_template_id = id;
+        import_template_png => {
+            root.import_template_png();
+        }
+        set_box_photo(b, p) => {
+            root.set_box_photo(b, p);
+        }
+        update_box_rect(b, x, y, w, h) => {
+            root.update_box_rect(b, x, y, w, h);
+        }
+        preview_drag_box(b, x, y, w, h, is_resize, snap) => {
+            return root.preview_drag_box(b, x, y, w, h, is_resize, snap);
+        }
+        sync_boxes_from_first => {
+            root.sync_boxes_from_first();
+        }
+        duplicate_box_set => {
+            root.duplicate_box_set();
+        }
+        reset_template_preset => {
+            root.reset_template_preset();
+        }
+        create_event_template => {
+            root.create_event_template();
+        }
+        select_event_template(id) => {
+            root.select_event_template(id);
+        }
+        delete_event_template(id) => {
+            root.is_deleting_template = true;
+            root.delete_event_template(id);
         }
         change_countdown(sec) => {
             root.countdown_seconds_setting = sec;
-        }
-        refresh_gallery => {
-            root.refresh_gallery();
-        }
-        print_gallery_item(p, is_strip) => {
-            root.print_gallery_item(p, is_strip);
         }
         test_camera => {
             root.test_camera();
@@ -195,9 +403,11 @@ export component AppWindow inherits Window {
             root.check_for_updates();
         }
         apply_update => {
+            root.is_applying_update = true;
             root.apply_update();
         }
         save_and_close => {
+            root.is_saving_settings = true;
             root.save_settings(
                 root.is_hardware_mode,
                 root.active_template_id,
@@ -206,10 +416,9 @@ export component AppWindow inherits Window {
                 root.allow_guest_layout_choice,
                 root.auto_print_enabled
             );
-            root.current_state = AppState.Idle;
         }
         close_admin => {
-            root.current_state = AppState.Idle;
+            root.return_to_event_hub();
         }
     }
 

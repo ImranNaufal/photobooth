@@ -1,36 +1,70 @@
-import { Theme, GalleryPhotoItem } from "../theme.slint";
+import { Theme, TemplateSlotItem, EventTemplateItem, SnapGuideResult } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
+import { KioskChipButton } from "../components/kiosk_chip_button.slint";
 
 export component AdminModal {
     in property <bool> is_unlocked: false;
     in property <bool> is_hardware_mode: false;
     in property <string> active_template_id: "default-4r-3pose";
+    in property <string> active_event_name: "";
+    in property <string> active_paper_size: "4R";
+    in property <string> active_orientation: "Landscape";
+    in property <string> active_template_name: "";
+    in property <string> active_template_overlay: "";
+    in property <int> template_canvas_width: 1800;
+    in property <int> template_canvas_height: 1200;
+    in property <image> template_preview_image;
+    in property <[TemplateSlotItem]> template_slots: [];
+    in property <[EventTemplateItem]> event_templates: [];
+    in-out property <int> selected_template_box: 0;
     in property <string> printer_name: "DS-RX1";
     in property <int> countdown_sec: 3;
     in property <bool> allow_guest_layout_choice: true;
     in property <bool> auto_print_enabled: true;
-    in property <[GalleryPhotoItem]> gallery_items: [];
     in property <string> entered_pin: "";
     in property <string> status_message: "";
     in property <string> app_version: "v0.1.0";
     in property <bool> is_checking_update: false;
+    in property <bool> is_applying_update: false;
     in property <bool> update_available: false;
     in property <string> update_version_string: "";
     in property <string> update_status_text: "";
     in property <float> update_progress: 0.0;
+    in property <bool> is_testing_camera: false;
+    in property <bool> is_testing_printer: false;
+    in property <bool> is_importing_template: false;
+    in property <bool> is_saving_settings: false;
+    in property <bool> is_creating_template: false;
+    in property <bool> is_deleting_template: false;
 
-    property <bool> show_reprint_picker: false;
+    in-out property <bool> show_template_editor: false;
+    property <int> tmpl_page: 0;
+    property <int> tmpl_total_pages: max(1, ceil(root.event_templates.length / 3));
+    property <int> safe_tmpl_page: min(root.tmpl_page, max(0, root.tmpl_total_pages - 1));
+    property <string> edit_w_text: "810";
+    property <string> edit_h_text: "510";
+    property <bool> snap_enabled: true;
+    property <bool> is_dragging_box: false;
+    property <bool> is_resizing_box: false;
+    property <SnapGuideResult> active_snap;
 
     callback unlock_requested(string);
     callback pin_digit_pressed(string);
     callback pin_clear_pressed();
     callback toggle_hardware_mode();
     callback toggle_guest_layout_choice();
-    callback toggle_auto_print();
-    callback set_template(string);
+    callback set_paper_and_orientation(string, string);
+    callback import_template_png();
+    callback set_box_photo(int, int);
+    callback update_box_rect(int, int, int, int, int);
+    callback preview_drag_box(int, int, int, int, int, bool, bool) -> SnapGuideResult;
+    callback sync_boxes_from_first();
+    callback duplicate_box_set();
+    callback reset_template_preset();
+    callback create_event_template();
+    callback select_event_template(string);
+    callback delete_event_template(string);
     callback change_countdown(int);
-    callback refresh_gallery();
-    callback print_gallery_item(string, bool);
     callback test_camera();
     callback test_printer();
     callback check_for_updates();
@@ -52,33 +86,26 @@ export component AdminModal {
             alignment: space-between;
 
             Text {
-                text: "⚙️ Photobooth Administration Panel";
+                text: "Poketbooth Administration Panel";
                 color: Theme.text_primary;
                 font-size: 24px;
                 font-weight: 800;
                 vertical-alignment: center;
             }
 
-            Rectangle {
+            if !root.is_unlocked : KioskChipButton {
                 width: 120px;
                 height: 40px;
-                border-radius: Theme.radius_pill;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-
-                TouchArea {
-                    clicked => { root.close_admin(); }
-                }
-
-                Text {
-                    text: "✕ Close";
-                    color: Theme.text_secondary;
-                    font-size: 15px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+                radius: Theme.radius_pill;
+                text: "Close";
+                font_size: 15px;
+                font_weight: 700;
+                bg: Theme.surface;
+                hover_bg: #253349;
+                pressed_bg: #3b4b63;
+                border_col: Theme.border;
+                text_col: Theme.text_secondary;
+                clicked => { root.close_admin(); }
             }
         }
 
@@ -92,19 +119,25 @@ export component AdminModal {
             background: rgba(99, 102, 241, 0.2);
             border-width: 1px;
             border-color: Theme.primary;
+            clip: true;
 
             Text {
+                width: parent.width - 24px;
+                x: 12px;
                 text: root.status_message;
                 color: #c7d2fe;
                 font-size: 14px;
                 font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                overflow: elide;
             }
         }
 
         // View 1: Locked - PIN Pad
         if !root.is_unlocked : VerticalLayout {
+            y: 80px;
+            height: parent.height - 80px;
             alignment: center;
             spacing: 24px;
 
@@ -147,25 +180,17 @@ export component AdminModal {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 12px;
-                    for d in ["1", "2", "3"]: Rectangle {
+                    for d in ["1", "2", "3"]: KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: Theme.surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        TouchArea {
-                            clicked => { root.pin_digit_pressed(d); }
-                        }
-                        Text {
-                            text: d;
-                            color: Theme.text_primary;
-                            font-size: 24px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: d;
+                        font_size: 24px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.pin_digit_pressed(d); }
                     }
                 }
 
@@ -173,25 +198,17 @@ export component AdminModal {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 12px;
-                    for d in ["4", "5", "6"]: Rectangle {
+                    for d in ["4", "5", "6"]: KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: Theme.surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        TouchArea {
-                            clicked => { root.pin_digit_pressed(d); }
-                        }
-                        Text {
-                            text: d;
-                            color: Theme.text_primary;
-                            font-size: 24px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: d;
+                        font_size: 24px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.pin_digit_pressed(d); }
                     }
                 }
 
@@ -199,25 +216,17 @@ export component AdminModal {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 12px;
-                    for d in ["7", "8", "9"]: Rectangle {
+                    for d in ["7", "8", "9"]: KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: Theme.surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        TouchArea {
-                            clicked => { root.pin_digit_pressed(d); }
-                        }
-                        Text {
-                            text: d;
-                            color: Theme.text_primary;
-                            font-size: 24px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: d;
+                        font_size: 24px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.pin_digit_pressed(d); }
                     }
                 }
 
@@ -226,74 +235,56 @@ export component AdminModal {
                     alignment: center;
                     spacing: 12px;
 
-                    Rectangle {
+                    KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: #451a1a;
-                        border-width: 1px;
-                        border-color: Theme.error;
-
-                        TouchArea {
-                            clicked => { root.pin_clear_pressed(); }
-                        }
-                        Text {
-                            text: "CLR";
-                            color: #fca5a5;
-                            font-size: 16px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: "CLR";
+                        font_size: 16px;
+                        font_weight: 700;
+                        bg: #451a1a;
+                        hover_bg: #7f1d1d;
+                        pressed_bg: #991b1b;
+                        border_col: Theme.error;
+                        hover_border_col: #f87171;
+                        text_col: #fca5a5;
+                        clicked => { root.pin_clear_pressed(); }
                     }
 
-                    Rectangle {
+                    KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: Theme.surface;
-                        border-width: 1px;
-                        border-color: Theme.border;
-
-                        TouchArea {
-                            clicked => { root.pin_digit_pressed("0"); }
-                        }
-                        Text {
-                            text: "0";
-                            color: Theme.text_primary;
-                            font-size: 24px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: "0";
+                        font_size: 24px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.pin_digit_pressed("0"); }
                     }
 
-                    Rectangle {
+                    KioskChipButton {
                         width: 72px;
                         height: 64px;
-                        border-radius: Theme.radius_md;
-                        background: #064e3b;
-                        border-width: 1px;
-                        border-color: Theme.success;
-
-                        TouchArea {
-                            clicked => { root.unlock_requested(root.entered_pin); }
-                        }
-                        Text {
-                            text: "OK";
-                            color: #6ee7b7;
-                            font-size: 18px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_md;
+                        text: "OK";
+                        font_size: 18px;
+                        font_weight: 700;
+                        bg: #064e3b;
+                        hover_bg: #047857;
+                        pressed_bg: #059669;
+                        border_col: Theme.success;
+                        hover_border_col: #34d399;
+                        text_col: #6ee7b7;
+                        clicked => { root.unlock_requested(root.entered_pin); }
                     }
                 }
             }
         }
 
         // View 2A: Unlocked - Hardware & Settings Configuration Panel
-        if root.is_unlocked && !root.show_reprint_picker : VerticalLayout {
+        if root.is_unlocked && !root.show_template_editor : VerticalLayout {
             y: 126px;
             width: 840px;
             x: (parent.width - self.width) / 2;
@@ -326,29 +317,25 @@ export component AdminModal {
                         }
                     }
 
-                    Rectangle {
+                    KioskChipButton {
                         width: 150px;
                         height: 36px;
-                        border-radius: Theme.radius_pill;
-                        background: root.is_hardware_mode ? #0284c7 : #475569;
-
-                        TouchArea {
-                            clicked => { root.toggle_hardware_mode(); }
-                        }
-
-                        Text {
-                            text: root.is_hardware_mode ? "HARDWARE" : "MOCK DEV";
-                            color: #ffffff;
-                            font-size: 12px;
-                            font-weight: 800;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                        radius: Theme.radius_pill;
+                        text: root.is_hardware_mode ? "HARDWARE" : "MOCK DEV";
+                        font_size: 12px;
+                        font_weight: 800;
+                        enabled: !root.is_saving_settings;
+                        bg: root.is_hardware_mode ? #0284c7 : #475569;
+                        hover_bg: root.is_hardware_mode ? #0369a1 : #64748b;
+                        pressed_bg: root.is_hardware_mode ? #075985 : #334155;
+                        border_w: 0px;
+                        text_col: #ffffff;
+                        clicked => { root.toggle_hardware_mode(); }
                     }
                 }
             }
 
-            // Setting 2: Active Template & Guest Choice
+            // Setting 2: Guest Template Choice
             Rectangle {
                 height: 62px;
                 border-radius: Theme.radius_md;
@@ -363,77 +350,32 @@ export component AdminModal {
                     VerticalLayout {
                         alignment: center;
                         Text {
-                            text: "Print Template Layout";
+                            text: "Guest Template Choice";
                             color: Theme.text_primary;
                             font-size: 16px;
                             font-weight: 700;
                         }
                         Text {
-                            text: root.active_template_id == "default-4r-3pose" ? "Default: 4R Postcard (1800x1200)" : "Default: 2x6 Strip Cut";
+                            text: "Allow guests to pick from this event's templates on Touch to Start";
                             color: Theme.text_secondary;
                             font-size: 12px;
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: center;
-                        Rectangle {
-                            width: 100px;
-                            height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.active_template_id == "default-4r-3pose" ? Theme.primary : Theme.surface_light;
-
-                            TouchArea {
-                                clicked => { root.set_template("default-4r-3pose"); }
-                            }
-                            Text {
-                                text: "4R 3-Pose";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Rectangle {
-                            width: 110px;
-                            height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.active_template_id == "default-2x6-strip" ? Theme.primary : Theme.surface_light;
-
-                            TouchArea {
-                                clicked => { root.set_template("default-2x6-strip"); }
-                            }
-                            Text {
-                                text: "2x6 Strip Cut";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Rectangle {
-                            width: 135px;
-                            height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.allow_guest_layout_choice ? #059669 : #64748b;
-
-                            TouchArea {
-                                clicked => { root.toggle_guest_layout_choice(); }
-                            }
-                            Text {
-                                text: root.allow_guest_layout_choice ? "Guest Pick: ON" : "Guest Pick: LOCK";
-                                color: #ffffff;
-                                font-size: 11px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
+                    KioskChipButton {
+                        width: 150px;
+                        height: 36px;
+                        radius: Theme.radius_pill;
+                        text: root.allow_guest_layout_choice ? "Guest Pick: ON" : "Guest Pick: LOCK";
+                        font_size: 12px;
+                        font_weight: 800;
+                        enabled: !root.is_saving_settings;
+                        bg: root.allow_guest_layout_choice ? #059669 : #64748b;
+                        hover_bg: root.allow_guest_layout_choice ? #047857 : #475569;
+                        pressed_bg: root.allow_guest_layout_choice ? #065f46 : #334155;
+                        border_w: 0px;
+                        text_col: #ffffff;
+                        clicked => { root.toggle_guest_layout_choice(); }
                     }
                 }
             }
@@ -468,29 +410,26 @@ export component AdminModal {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: center;
-                        for s in [3, 5, 7]: Rectangle {
+                        for s in [3, 5, 7]: KioskChipButton {
                             width: 46px;
                             height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.countdown_sec == s ? Theme.primary : Theme.surface_light;
-
-                            TouchArea {
-                                clicked => { root.change_countdown(s); }
-                            }
-                            Text {
-                                text: s + "s";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            radius: Theme.radius_pill;
+                            text: s + "s";
+                            font_size: 12px;
+                            font_weight: 700;
+                            enabled: !root.is_saving_settings;
+                            bg: root.countdown_sec == s ? Theme.primary : Theme.surface_light;
+                            hover_bg: root.countdown_sec == s ? #4f46e5 : #475569;
+                            pressed_bg: root.countdown_sec == s ? #4338ca : #64748b;
+                            border_w: 0px;
+                            text_col: #ffffff;
+                            clicked => { root.change_countdown(s); }
                         }
                     }
                 }
             }
 
-            // Setting 4: Hardware Diagnostics & Reprint Picker
+            // Setting 4: Hardware Diagnostics
             Rectangle {
                 height: 62px;
                 border-radius: Theme.radius_md;
@@ -505,13 +444,13 @@ export component AdminModal {
                     VerticalLayout {
                         alignment: center;
                         Text {
-                            text: "Hardware Diagnostics & Reprint";
+                            text: "Hardware Diagnostics";
                             color: Theme.text_primary;
                             font-size: 16px;
                             font-weight: 700;
                         }
                         Text {
-                            text: "Test DSLR/Printer or pick any captured photo";
+                            text: "Test Canon DSLR & DNP DS-RX1 printer";
                             color: Theme.text_secondary;
                             font-size: 12px;
                         }
@@ -520,70 +459,40 @@ export component AdminModal {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: center;
-                        Rectangle {
+                        KioskChipButton {
                             width: 122px;
                             height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: #334155;
-                            border-width: 1px;
-                            border-color: #64748b;
-
-                            TouchArea {
-                                clicked => { root.test_camera(); }
-                            }
-                            Text {
-                                text: "📷 Test Camera";
-                                color: #f8fafc;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            radius: Theme.radius_pill;
+                            text: "Test Camera";
+                            busy_text: "Testing...";
+                            font_size: 12px;
+                            font_weight: 700;
+                            enabled: !root.is_testing_camera;
+                            busy: root.is_testing_camera;
+                            bg: #334155;
+                            hover_bg: #475569;
+                            pressed_bg: #1e293b;
+                            border_col: #64748b;
+                            text_col: #f8fafc;
+                            clicked => { root.test_camera(); }
                         }
 
-                        Rectangle {
+                        KioskChipButton {
                             width: 122px;
                             height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: #334155;
-                            border-width: 1px;
-                            border-color: #64748b;
-
-                            TouchArea {
-                                clicked => { root.test_printer(); }
-                            }
-                            Text {
-                                text: "🖨️ Test Printer";
-                                color: #f8fafc;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Rectangle {
-                            width: 130px;
-                            height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: #4f46e5;
-                            border-width: 1px;
-                            border-color: #818cf8;
-
-                            TouchArea {
-                                clicked => {
-                                    root.refresh_gallery();
-                                    root.show_reprint_picker = true;
-                                }
-                            }
-                            Text {
-                                text: "🖼️ Pick Photo";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            radius: Theme.radius_pill;
+                            text: "Test Printer";
+                            busy_text: "Printing...";
+                            font_size: 12px;
+                            font_weight: 700;
+                            enabled: !root.is_testing_printer;
+                            busy: root.is_testing_printer;
+                            bg: #334155;
+                            hover_bg: #475569;
+                            pressed_bg: #1e293b;
+                            border_col: #64748b;
+                            text_col: #f8fafc;
+                            clicked => { root.test_printer(); }
                         }
                     }
                 }
@@ -628,7 +537,7 @@ export component AdminModal {
                         }
                         Text {
                             text: root.is_checking_update ? "Checking internet for latest release..." :
-                                  (root.update_available ? ("✨ New version " + root.update_version_string + " ready to install!") :
+                                  (root.update_available ? ("New version " + root.update_version_string + " ready to install!") :
                                   (root.update_status_text != "" ? root.update_status_text : "System is up to date."));
                             color: root.update_available ? #38bdf8 : Theme.text_secondary;
                             font-size: 12px;
@@ -639,46 +548,49 @@ export component AdminModal {
                         alignment: center;
                         spacing: 8px;
 
-                        if root.update_available : Rectangle {
+                        if root.update_available : KioskChipButton {
                             width: 180px;
                             height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.update_progress > 0.0 ? #4f46e5 : #16a34a;
-
-                            TouchArea {
-                                clicked => { root.apply_update(); }
-                            }
-
-                            Text {
-                                text: root.update_progress > 0.0 ? ("Downloading... " + round(root.update_progress * 100) + "%") : "🚀 UPDATE & RESTART";
-                                color: #ffffff;
-                                font-size: 12px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            radius: Theme.radius_pill;
+                            text: "UPDATE & RESTART";
+                            busy_text: root.update_progress > 0.0
+                                ? ("Downloading... " + round(root.update_progress * 100) + "%")
+                                : "Connecting...";
+                            font_size: 12px;
+                            font_weight: 800;
+                            enabled: !root.is_applying_update && root.update_progress == 0.0;
+                            busy: root.is_applying_update || root.update_progress > 0.0;
+                            bg: #16a34a;
+                            hover_bg: #15803d;
+                            pressed_bg: #166534;
+                            disabled_bg: #4f46e5;
+                            border_w: 0px;
+                            text_col: #ffffff;
+                            disabled_text_col: #e0e7ff;
+                            clicked => {
+                                if (!root.is_applying_update && root.update_progress == 0.0) {
+                                    root.apply_update();
+                                }
                             }
                         }
 
-                        if !root.update_available : Rectangle {
+                        if !root.update_available : KioskChipButton {
                             width: 145px;
                             height: 36px;
-                            border-radius: Theme.radius_pill;
-                            background: root.is_checking_update ? #334155 : Theme.surface_light;
-                            border-width: 1px;
-                            border-color: Theme.border;
-
-                            TouchArea {
-                                clicked => { root.check_for_updates(); }
-                            }
-
-                            Text {
-                                text: root.is_checking_update ? "Checking..." : "🔄 Check Updates";
-                                color: #f8fafc;
-                                font-size: 12px;
-                                font-weight: 700;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            radius: Theme.radius_pill;
+                            text: "Check Updates";
+                            busy_text: "Checking...";
+                            font_size: 12px;
+                            font_weight: 700;
+                            enabled: !root.is_checking_update;
+                            busy: root.is_checking_update;
+                            bg: Theme.surface_light;
+                            hover_bg: #475569;
+                            pressed_bg: #1e293b;
+                            disabled_bg: #334155;
+                            border_col: Theme.border;
+                            text_col: #f8fafc;
+                            clicked => { root.check_for_updates(); }
                         }
                     }
                 }
@@ -691,170 +603,747 @@ export component AdminModal {
                 alignment: center;
 
                 AnimatedButton {
-                    text: "💾 SAVE & APPLY SETTINGS";
+                    text: "SAVE & APPLY SETTINGS";
+                    busy_text: "SAVING & APPLYING...";
+                    width: 380px;
                     btn_width: 380px;
                     btn_height: 50px;
                     font_size: 15px;
                     primary: true;
+                    enabled: !root.is_saving_settings;
+                    busy: root.is_saving_settings;
 
                     clicked => { root.save_and_close(); }
                 }
 
                 AnimatedButton {
                     text: "EXIT WITHOUT SAVING";
+                    width: 260px;
                     btn_width: 260px;
                     btn_height: 50px;
                     font_size: 15px;
                     primary: false;
+                    enabled: !root.is_saving_settings;
 
                     clicked => { root.close_admin(); }
                 }
             }
         }
 
-        // View 2B: Unlocked - Recent Photos Reprint Picker
-        if root.is_unlocked && root.show_reprint_picker : VerticalLayout {
-            y: 132px;
-            width: 840px;
-            height: parent.height - 160px;
+        // View 2C: Interactive Drag & Resize Template + Photo #1/#2/#3 Box Setup
+        if root.is_unlocked && root.show_template_editor : VerticalLayout {
+            y: 128px;
+            width: 980px;
+            height: parent.height - 152px;
             x: (parent.width - self.width) / 2;
             spacing: 12px;
 
             HorizontalLayout {
-                height: 44px;
                 alignment: space-between;
-
-                Text {
-                    text: "🖼️ Select Any Captured Raw or Composite Photo to Print";
-                    color: Theme.text_primary;
-                    font-size: 17px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
+                height: 44px;
 
                 HorizontalLayout {
-                    spacing: 10px;
-                    Rectangle {
-                        width: 110px;
+                    spacing: 12px;
+                    Text {
+                        text: root.active_event_name + " — Template & Box Setup";
+                        color: Theme.text_primary;
+                        font-size: 17px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.active_template_overlay != "" ? root.active_template_overlay : "No image";
+                        color: Theme.text_muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                KioskChipButton {
+                    width: 140px;
+                    height: 38px;
+                    radius: Theme.radius_pill;
+                    text: "Done";
+                    font_size: 13px;
+                    font_weight: 800;
+                    bg: Theme.surface;
+                    hover_bg: #253349;
+                    pressed_bg: #3b4b63;
+                    border_col: Theme.border;
+                    hover_border_col: #10b981;
+                    text_col: #34d399;
+                    clicked => {
+                        root.show_template_editor = false;
+                        root.close_admin();
+                    }
+                }
+            }
+
+            // Event Multi-Template Switcher Bar (Paginated 3 per page + pinned + New / Delete)
+            HorizontalLayout {
+                height: 38px;
+                alignment: space-between;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 0px;
+                    for tmpl[tidx] in root.event_templates : Rectangle {
+                        property <bool> in_page: tidx >= root.safe_tmpl_page * 3 && tidx < (root.safe_tmpl_page + 1) * 3;
+                        width: in_page ? 196px : 0px;
                         height: 38px;
-                        border-radius: Theme.radius_pill;
-                        background: Theme.surface_light;
-                        TouchArea { clicked => { root.refresh_gallery(); } }
-                        Text {
-                            text: "🔄 Refresh";
-                            color: #ffffff;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        visible: in_page;
+                        clip: true;
+
+                        Rectangle {
+                            width: 188px;
+                            height: 36px;
+                            y: ta_tab.pressed ? 1px : 0px;
+                            border-radius: Theme.radius_sm;
+                            opacity: ta_tab.pressed ? 0.86 : 1.0;
+                            background: ta_tab.pressed
+                                ? (tmpl.id == root.active_template_id ? #4338ca : #334155)
+                                : (ta_tab.has-hover ? (tmpl.id == root.active_template_id ? #4f46e5 : #253349)
+                                : (tmpl.id == root.active_template_id ? Theme.primary : Theme.surface));
+                            border-width: 1px;
+                            border-color: ta_tab.pressed ? #c7d2fe : (ta_tab.has-hover ? #818cf8 : (tmpl.id == root.active_template_id ? Theme.primary : Theme.border));
+
+                            animate background { duration: 60ms; }
+                            animate border-color { duration: 60ms; }
+                            animate opacity { duration: 50ms; }
+
+                            ta_tab := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select_event_template(tmpl.id); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: tmpl.name + " (" + tmpl.paper_size + ")";
+                                    color: Theme.text_primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
 
-                    Rectangle {
-                        width: 150px;
-                        height: 38px;
-                        border-radius: Theme.radius_pill;
-                        background: #475569;
-                        TouchArea { clicked => { root.show_reprint_picker = false; } }
+                    if root.event_templates.length > 3 : HorizontalLayout {
+                        spacing: 6px;
+                        KioskChipButton {
+                            width: 34px;
+                            height: 36px;
+                            radius: Theme.radius_sm;
+                            text: "<";
+                            font_size: 14px;
+                            font_weight: 800;
+                            enabled: root.safe_tmpl_page > 0;
+                            bg: Theme.surface;
+                            hover_bg: #253349;
+                            pressed_bg: #3b4b63;
+                            clicked => { if (root.safe_tmpl_page > 0) { root.tmpl_page = root.safe_tmpl_page - 1; } }
+                        }
                         Text {
-                            text: "← Back to Settings";
-                            color: #ffffff;
+                            text: (root.safe_tmpl_page + 1) + "/" + root.tmpl_total_pages;
+                            color: Theme.text_secondary;
                             font-size: 12px;
                             font-weight: 700;
-                            horizontal-alignment: center;
                             vertical-alignment: center;
+                        }
+                        KioskChipButton {
+                            width: 34px;
+                            height: 36px;
+                            radius: Theme.radius_sm;
+                            text: ">";
+                            font_size: 14px;
+                            font_weight: 800;
+                            enabled: root.safe_tmpl_page + 1 < root.tmpl_total_pages;
+                            bg: Theme.surface;
+                            hover_bg: #253349;
+                            pressed_bg: #3b4b63;
+                            clicked => { if (root.safe_tmpl_page + 1 < root.tmpl_total_pages) { root.tmpl_page = root.safe_tmpl_page + 1; } }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    KioskChipButton {
+                        width: 122px;
+                        height: 36px;
+                        radius: Theme.radius_sm;
+                        text: "+ New Template";
+                        busy_text: "Adding...";
+                        font_size: 12px;
+                        font_weight: 800;
+                        enabled: !root.is_creating_template;
+                        busy: root.is_creating_template;
+                        bg: rgba(16, 185, 129, 0.2);
+                        hover_bg: rgba(16, 185, 129, 0.34);
+                        pressed_bg: rgba(16, 185, 129, 0.48);
+                        border_col: #10b981;
+                        hover_border_col: #34d399;
+                        text_col: #34d399;
+                        clicked => { root.create_event_template(); }
+                    }
+
+                    if root.event_templates.length > 1 : KioskChipButton {
+                        width: 66px;
+                        height: 36px;
+                        radius: Theme.radius_sm;
+                        text: "Delete";
+                        busy_text: "...";
+                        font_size: 12px;
+                        font_weight: 800;
+                        enabled: !root.is_deleting_template;
+                        busy: root.is_deleting_template;
+                        bg: rgba(239, 68, 68, 0.18);
+                        hover_bg: rgba(239, 68, 68, 0.32);
+                        pressed_bg: rgba(239, 68, 68, 0.48);
+                        border_col: Theme.error;
+                        hover_border_col: #f87171;
+                        text_col: #fca5a5;
+                        clicked => {
+                            if (!root.is_deleting_template) {
+                                if (root.tmpl_page > 0 && (root.event_templates.length - 1) <= root.tmpl_page * 3) {
+                                    root.tmpl_page -= 1;
+                                }
+                                root.delete_event_template(root.active_template_id);
+                            }
                         }
                     }
                 }
             }
 
-            Rectangle {
+            HorizontalLayout {
                 vertical-stretch: 1;
-                border-radius: Theme.radius_md;
-                background: Theme.surface;
-                border-width: 1px;
-                border-color: Theme.border;
-                clip: true;
+                spacing: 24px;
 
-                Flickable {
-                    width: 100%;
-                    height: 100%;
-                    content-height: root.gallery_items.length * 60px + 24px;
+                // Left: Interactive Drag & Resize Canvas
+                canvas_host := Rectangle {
+                    horizontal-stretch: 5;
+                    border-radius: Theme.radius_lg;
+                    background: #070a13;
+                    border-width: 1px;
+                    border-color: Theme.border;
 
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
+                    property <float> cw: max(1, root.template_canvas_width);
+                    property <float> ch: max(1, root.template_canvas_height);
+                    property <float> max_w: max(100, (self.width - 28px) / 1px);
+                    property <float> max_h: max(100, (self.height - 28px) / 1px);
+                    property <float> scale_factor: min(max_w / cw, max_h / ch);
+                    property <length> disp_w: cw * scale_factor * 1px;
+                    property <length> disp_h: ch * scale_factor * 1px;
 
-                        if root.gallery_items.length == 0 : Text {
-                            text: "No photos found yet in output/raw or output/composites.";
-                            color: Theme.text_muted;
-                            font-size: 14px;
-                            horizontal-alignment: center;
+                    Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: canvas_host.disp_w;
+                        height: canvas_host.disp_h;
+                        background: #ffffff;
+                        clip: true;
+
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.template_preview_image;
+                            image-fit: fill;
                         }
 
-                        for item in root.gallery_items : Rectangle {
-                            height: 52px;
-                            border-radius: Theme.radius_sm;
-                            background: #0f172a;
-                            border-width: 1px;
-                            border-color: #334155;
+                        // Draggable & Resizable Photo Boxes (1, 2, 3)
+                        for slot in root.template_slots : slot_box := Rectangle {
+                            property <length> live_x: slot.x * canvas_host.scale_factor * 1px;
+                            property <length> live_y: slot.y * canvas_host.scale_factor * 1px;
+                            property <length> live_w: max(28px, slot.width * canvas_host.scale_factor * 1px);
+                            property <length> live_h: max(28px, slot.height * canvas_host.scale_factor * 1px);
 
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                alignment: space-between;
+                            x: live_x;
+                            y: live_y;
+                            width: live_w;
+                            height: live_h;
+                            background: mod(slot.box_index, 3) == 0 ? rgba(99, 102, 241, 0.45)
+                                      : (mod(slot.box_index, 3) == 1 ? rgba(236, 72, 153, 0.45) : rgba(16, 185, 129, 0.45));
+                            border-width: slot.box_index == root.selected_template_box ? 3px : 2px;
+                            border-color: slot.box_index == root.selected_template_box ? #facc15 : (move_ta.has-hover ? #a5b4fc : #ffffff);
 
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-
-                                    Rectangle {
-                                        width: 88px;
-                                        height: 26px;
-                                        y: 13px;
-                                        border-radius: Theme.radius_pill;
-                                        background: item.kind == "Composite" ? rgba(99, 102, 241, 0.25) : rgba(16, 185, 129, 0.2);
-                                        Text {
-                                            text: item.kind;
-                                            color: item.kind == "Composite" ? #a5b4fc : #6ee7b7;
-                                            font-size: 11px;
-                                            font-weight: 800;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: item.filename;
-                                        color: Theme.text_primary;
-                                        font-size: 13px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                            // Smooth Drag-to-move TouchArea with Canva-style magnetic snapping
+                            move_ta := TouchArea {
+                                mouse-cursor: move;
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.down {
+                                        root.selected_template_box = slot.box_index;
+                                        root.edit_w_text = slot.width;
+                                        root.edit_h_text = slot.height;
+                                        root.is_resizing_box = false;
+                                    } else if ev.kind == PointerEventKind.up {
+                                        root.is_dragging_box = false;
+                                        root.is_resizing_box = false;
+                                        root.update_box_rect(
+                                            slot.box_index,
+                                            round((slot_box.live_x / 1px) / canvas_host.scale_factor),
+                                            round((slot_box.live_y / 1px) / canvas_host.scale_factor),
+                                            round((slot_box.live_w / 1px) / canvas_host.scale_factor),
+                                            round((slot_box.live_h / 1px) / canvas_host.scale_factor)
+                                        );
                                     }
                                 }
-
-                                Rectangle {
-                                    width: 130px;
-                                    height: 34px;
-                                    y: 9px;
-                                    border-radius: Theme.radius_pill;
-                                    background: Theme.primary;
-
-                                    TouchArea {
-                                        clicked => {
-                                            root.print_gallery_item(item.path, item.is_strip);
-                                        }
-                                    }
-                                    Text {
-                                        text: "🖨️ Print 1 Sheet";
-                                        color: #ffffff;
-                                        font-size: 12px;
-                                        font-weight: 800;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
+                                moved => {
+                                    if self.pressed {
+                                        root.is_dragging_box = true;
+                                        root.is_resizing_box = false;
+                                        root.active_snap = root.preview_drag_box(
+                                            slot.box_index,
+                                            round(((slot_box.live_x + (self.mouse-x - self.pressed-x)) / 1px) / canvas_host.scale_factor),
+                                            round(((slot_box.live_y + (self.mouse-y - self.pressed-y)) / 1px) / canvas_host.scale_factor),
+                                            round((slot_box.live_w / 1px) / canvas_host.scale_factor),
+                                            round((slot_box.live_h / 1px) / canvas_host.scale_factor),
+                                            false,
+                                            root.snap_enabled
+                                        );
+                                        slot_box.live_x = root.active_snap.x * canvas_host.scale_factor * 1px;
+                                        slot_box.live_y = root.active_snap.y * canvas_host.scale_factor * 1px;
                                     }
                                 }
                             }
+
+                            Text {
+                                text: slot.photo_number;
+                                color: #ffffff;
+                                font-size: 26px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            // Smooth Bottom-Right Corner Resize Handle (22x22 easy grab + Canva size snapping)
+                            Rectangle {
+                                x: parent.width - 22px;
+                                y: parent.height - 22px;
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 4px;
+                                background: resize_ta.pressed ? #eab308 : (resize_ta.has-hover ? #fef08a : #facc15);
+                                border-width: 1px;
+                                border-color: #0f172a;
+
+                                Text {
+                                    text: "+";
+                                    color: #0f172a;
+                                    font-size: 13px;
+                                    font-weight: 900;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                resize_ta := TouchArea {
+                                    mouse-cursor: nwse-resize;
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down {
+                                            root.selected_template_box = slot.box_index;
+                                            root.edit_w_text = slot.width;
+                                            root.edit_h_text = slot.height;
+                                            root.is_resizing_box = true;
+                                        } else if ev.kind == PointerEventKind.up {
+                                            root.is_dragging_box = false;
+                                            root.is_resizing_box = false;
+                                            root.edit_w_text = round((slot_box.live_w / 1px) / canvas_host.scale_factor);
+                                            root.edit_h_text = round((slot_box.live_h / 1px) / canvas_host.scale_factor);
+                                            root.update_box_rect(
+                                                slot.box_index,
+                                                round((slot_box.live_x / 1px) / canvas_host.scale_factor),
+                                                round((slot_box.live_y / 1px) / canvas_host.scale_factor),
+                                                round((slot_box.live_w / 1px) / canvas_host.scale_factor),
+                                                round((slot_box.live_h / 1px) / canvas_host.scale_factor)
+                                            );
+                                        }
+                                    }
+                                    moved => {
+                                        if self.pressed {
+                                            root.is_dragging_box = true;
+                                            root.is_resizing_box = true;
+                                            root.active_snap = root.preview_drag_box(
+                                                slot.box_index,
+                                                round((slot_box.live_x / 1px) / canvas_host.scale_factor),
+                                                round((slot_box.live_y / 1px) / canvas_host.scale_factor),
+                                                round(((slot_box.live_w + (self.mouse-x - self.pressed-x)) / 1px) / canvas_host.scale_factor),
+                                                round(((slot_box.live_h + (self.mouse-y - self.pressed-y)) / 1px) / canvas_host.scale_factor),
+                                                true,
+                                                root.snap_enabled
+                                            );
+                                            slot_box.live_w = max(28px, root.active_snap.width * canvas_host.scale_factor * 1px);
+                                            slot_box.live_h = max(28px, root.active_snap.height * canvas_host.scale_factor * 1px);
+                                            root.edit_w_text = root.active_snap.width;
+                                            root.edit_h_text = root.active_snap.height;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // === CANVA-STYLE SMART GUIDES & LIVE GAP MEASUREMENTS ===
+                        // Vertical pink alignment guide line
+                        if root.is_dragging_box && root.active_snap.has_v_guide : Rectangle {
+                            x: clamp(root.active_snap.v_guide_x * canvas_host.scale_factor * 1px - 1px, 0px, canvas_host.disp_w - 2px);
+                            y: 0px;
+                            width: 2px;
+                            height: canvas_host.disp_h;
+                            background: #f43f5e;
+                        }
+
+                        // Horizontal pink alignment guide line
+                        if root.is_dragging_box && root.active_snap.has_h_guide : Rectangle {
+                            x: 0px;
+                            y: clamp(root.active_snap.h_guide_y * canvas_host.scale_factor * 1px - 1px, 0px, canvas_host.disp_h - 2px);
+                            width: canvas_host.disp_w;
+                            height: 2px;
+                            background: #f43f5e;
+                        }
+
+                        // Vertical gap measurement line & pill badge (between stacked boxes)
+                        if root.is_dragging_box && root.active_snap.has_v_gap : Rectangle {
+                            x: clamp(root.active_snap.v_gap_x * canvas_host.scale_factor * 1px - 1px, 0px, canvas_host.disp_w - 2px);
+                            y: root.active_snap.v_gap_y1 * canvas_host.scale_factor * 1px;
+                            width: 2px;
+                            height: max(2px, (root.active_snap.v_gap_y2 - root.active_snap.v_gap_y1) * canvas_host.scale_factor * 1px);
+                            background: #ec4899;
+                        }
+                        if root.is_dragging_box && root.active_snap.has_v_gap : Rectangle {
+                            x: clamp(root.active_snap.v_gap_x * canvas_host.scale_factor * 1px - 24px, 4px, canvas_host.disp_w - 52px);
+                            y: clamp(((root.active_snap.v_gap_y1 + root.active_snap.v_gap_y2) / 2) * canvas_host.scale_factor * 1px - 10px, 4px, canvas_host.disp_h - 24px);
+                            width: 48px;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: #ec4899;
+                            Text {
+                                text: root.active_snap.v_gap_px + "px";
+                                color: #ffffff;
+                                font-size: 10px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Horizontal gap measurement line & pill badge (between left/right boxes)
+                        if root.is_dragging_box && root.active_snap.has_h_gap : Rectangle {
+                            x: root.active_snap.h_gap_x1 * canvas_host.scale_factor * 1px;
+                            y: clamp(root.active_snap.h_gap_y * canvas_host.scale_factor * 1px - 1px, 0px, canvas_host.disp_h - 2px);
+                            width: max(2px, (root.active_snap.h_gap_x2 - root.active_snap.h_gap_x1) * canvas_host.scale_factor * 1px);
+                            height: 2px;
+                            background: #ec4899;
+                        }
+                        if root.is_dragging_box && root.active_snap.has_h_gap : Rectangle {
+                            x: clamp(((root.active_snap.h_gap_x1 + root.active_snap.h_gap_x2) / 2) * canvas_host.scale_factor * 1px - 24px, 4px, canvas_host.disp_w - 52px);
+                            y: clamp(root.active_snap.h_gap_y * canvas_host.scale_factor * 1px - 10px, 4px, canvas_host.disp_h - 24px);
+                            width: 48px;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: #ec4899;
+                            Text {
+                                text: root.active_snap.h_gap_px + "px";
+                                color: #ffffff;
+                                font-size: 10px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Live resize W x H badge (turns emerald when matching another box's size)
+                        if root.is_dragging_box && root.is_resizing_box : Rectangle {
+                            x: clamp((root.active_snap.x + root.active_snap.width) * canvas_host.scale_factor * 1px - 96px, 4px, canvas_host.disp_w - 110px);
+                            y: clamp((root.active_snap.y + root.active_snap.height) * canvas_host.scale_factor * 1px - 48px, 4px, canvas_host.disp_h - 26px);
+                            width: root.active_snap.size_snapped ? 112px : 84px;
+                            height: 22px;
+                            border-radius: 6px;
+                            background: root.active_snap.size_snapped ? #10b981 : #0f172a;
+                            border-width: 1px;
+                            border-color: root.active_snap.size_snapped ? #34d399 : #facc15;
+                            Text {
+                                text: root.active_snap.width + "x" + root.active_snap.height + (root.active_snap.size_snapped ? " MATCH" : "");
+                                color: #ffffff;
+                                font-size: 10px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Right: Paper Size + Orientation + Upload Image + Photo #1/#2/#3 per Box
+                Rectangle {
+                    horizontal-stretch: 4;
+                    border-radius: Theme.radius_lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 14px;
+                        alignment: start;
+
+                        // Paper Size & Orientation (clean equal-width grid)
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for p in ["4R", "2R"] : KioskChipButton {
+                                horizontal-stretch: 1;
+                                height: 38px;
+                                radius: Theme.radius_sm;
+                                text: p;
+                                font_size: 13px;
+                                font_weight: 800;
+                                bg: root.active_paper_size == p ? Theme.primary : #0f172a;
+                                hover_bg: root.active_paper_size == p ? #4f46e5 : #1e293b;
+                                pressed_bg: root.active_paper_size == p ? #4338ca : #334155;
+                                border_col: root.active_paper_size == p ? Theme.primary : Theme.border;
+                                hover_border_col: #818cf8;
+                                clicked => { root.set_paper_and_orientation(p, root.active_orientation); }
+                            }
+                            for o in ["Landscape", "Portrait"] : KioskChipButton {
+                                horizontal-stretch: 1;
+                                height: 38px;
+                                radius: Theme.radius_sm;
+                                text: o;
+                                font_size: 12px;
+                                font_weight: 700;
+                                bg: root.active_orientation == o ? #ec4899 : #0f172a;
+                                hover_bg: root.active_orientation == o ? #db2777 : #1e293b;
+                                pressed_bg: root.active_orientation == o ? #be185d : #334155;
+                                border_col: root.active_orientation == o ? #ec4899 : Theme.border;
+                                hover_border_col: #f472b6;
+                                clicked => { root.set_paper_and_orientation(root.active_paper_size, o); }
+                            }
+                        }
+
+                        // Upload PNG/JPG (auto-detects transparent cutouts) + Sync All / 2x Set / Reset
+                        KioskChipButton {
+                            height: 42px;
+                            radius: Theme.radius_pill;
+                            text: "Upload PNG / JPG (Auto-Detect Boxes)";
+                            busy_text: "Importing Template...";
+                            font_size: 13px;
+                            font_weight: 800;
+                            enabled: !root.is_importing_template;
+                            busy: root.is_importing_template;
+                            bg: Theme.primary_gradient;
+                            hover_bg: Theme.primary_hover_gradient;
+                            pressed_bg: @linear-gradient(135deg, #3730a3 0%, #9d174d 100%);
+                            border_w: 0px;
+                            text_col: #ffffff;
+                            clicked => { root.import_template_png(); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            KioskChipButton {
+                                horizontal-stretch: 2;
+                                height: 38px;
+                                radius: Theme.radius_pill;
+                                text: "Sync All (Box 1)";
+                                font_size: 12px;
+                                font_weight: 800;
+                                bg: rgba(16, 185, 129, 0.16);
+                                hover_bg: rgba(16, 185, 129, 0.30);
+                                pressed_bg: rgba(16, 185, 129, 0.44);
+                                border_col: #10b981;
+                                hover_border_col: #34d399;
+                                text_col: #34d399;
+                                clicked => { root.sync_boxes_from_first(); }
+                            }
+                            KioskChipButton {
+                                horizontal-stretch: 1;
+                                height: 38px;
+                                radius: Theme.radius_pill;
+                                text: root.template_slots.length > 3 ? "1x Set" : "2x Set";
+                                font_size: 12px;
+                                font_weight: 800;
+                                bg: #0f172a;
+                                hover_bg: rgba(99, 102, 241, 0.18);
+                                pressed_bg: rgba(99, 102, 241, 0.32);
+                                border_col: Theme.primary;
+                                hover_border_col: #818cf8;
+                                text_col: #a5b4fc;
+                                clicked => { root.duplicate_box_set(); }
+                            }
+                            KioskChipButton {
+                                horizontal-stretch: 1;
+                                height: 38px;
+                                radius: Theme.radius_pill;
+                                text: "Reset";
+                                font_size: 12px;
+                                font_weight: 700;
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border;
+                                text_col: Theme.text_secondary;
+                                clicked => { root.reset_template_preset(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "TAP ANY BOX ON CANVAS TO EDIT";
+                                color: #818cf8;
+                                font-size: 11px;
+                                font-weight: 800;
+                                letter-spacing: 0.7px;
+                                vertical-alignment: center;
+                            }
+                            KioskChipButton {
+                                width: 82px;
+                                height: 26px;
+                                radius: Theme.radius_pill;
+                                text: root.snap_enabled ? "Snap: ON" : "Snap: OFF";
+                                font_size: 11px;
+                                font_weight: 800;
+                                bg: root.snap_enabled ? rgba(236, 72, 153, 0.22) : #0f172a;
+                                hover_bg: root.snap_enabled ? rgba(236, 72, 153, 0.36) : #1e293b;
+                                pressed_bg: root.snap_enabled ? rgba(236, 72, 153, 0.50) : #334155;
+                                border_col: root.snap_enabled ? #ec4899 : Theme.border;
+                                hover_border_col: #f472b6;
+                                text_col: root.snap_enabled ? #f472b6 : Theme.text_muted;
+                                clicked => { root.snap_enabled = !root.snap_enabled; }
+                            }
+                        }
+
+                        // Single Selected Box Inspector (clean, zero clutter even for 6+ boxes)
+                        if root.selected_template_box >= 0 && root.selected_template_box < root.template_slots.length : Rectangle {
+                            border-radius: Theme.radius_md;
+                            background: #0f172a;
+                            border-width: 2px;
+                            border-color: #facc15;
+
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 14px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Selected: Box " + (root.selected_template_box + 1);
+                                        color: #facc15;
+                                        font-size: 16px;
+                                        font-weight: 800;
+                                    }
+                                    Text {
+                                        text: "Pos " + root.template_slots[root.selected_template_box].x + ", " + root.template_slots[root.selected_template_box].y;
+                                        color: Theme.text_muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                // Editable W x H
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Size:";
+                                        color: Theme.text_secondary;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle {
+                                        width: 72px;
+                                        height: 36px;
+                                        border-radius: Theme.radius_sm;
+                                        background: Theme.surface;
+                                        border-width: ti_w.has-focus ? 2px : 1px;
+                                        border-color: ti_w.has-focus ? Theme.primary : Theme.border_highlight;
+                                        ti_w := TextInput {
+                                            text <=> root.edit_w_text;
+                                            input-type: number;
+                                            color: Theme.text_primary;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                        }
+                                    }
+                                    Text { text: "×"; color: Theme.text_secondary; font-size: 15px; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 72px;
+                                        height: 36px;
+                                        border-radius: Theme.radius_sm;
+                                        background: Theme.surface;
+                                        border-width: ti_h.has-focus ? 2px : 1px;
+                                        border-color: ti_h.has-focus ? Theme.primary : Theme.border_highlight;
+                                        ti_h := TextInput {
+                                            text <=> root.edit_h_text;
+                                            input-type: number;
+                                            color: Theme.text_primary;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                        }
+                                    }
+                                    KioskChipButton {
+                                        width: 70px;
+                                        height: 36px;
+                                        radius: Theme.radius_sm;
+                                        text: "Apply";
+                                        font_size: 12px;
+                                        font_weight: 800;
+                                        bg: Theme.primary;
+                                        hover_bg: #4f46e5;
+                                        pressed_bg: #4338ca;
+                                        border_w: 0px;
+                                        text_col: #ffffff;
+                                        clicked => {
+                                            root.update_box_rect(
+                                                root.selected_template_box,
+                                                root.template_slots[root.selected_template_box].x,
+                                                root.template_slots[root.selected_template_box].y,
+                                                root.edit_w_text.to-float(),
+                                                root.edit_h_text.to-float()
+                                            );
+                                        }
+                                    }
+                                }
+
+                                // Photo #1 / #2 / #3 assignment for this selected box
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Photo:";
+                                        color: Theme.text_secondary;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    for pnum in [1, 2, 3] : KioskChipButton {
+                                        width: 76px;
+                                        height: 38px;
+                                        radius: Theme.radius_sm;
+                                        text: "Pic " + pnum;
+                                        font_size: 12px;
+                                        font_weight: 800;
+                                        bg: root.template_slots[root.selected_template_box].photo_number == pnum ? #10b981 : Theme.surface;
+                                        hover_bg: root.template_slots[root.selected_template_box].photo_number == pnum ? #059669 : #253349;
+                                        pressed_bg: root.template_slots[root.selected_template_box].photo_number == pnum ? #047857 : #3b4b63;
+                                        border_col: root.template_slots[root.selected_template_box].photo_number == pnum ? #10b981 : Theme.border;
+                                        hover_border_col: #34d399;
+                                        clicked => {
+                                            root.set_box_photo(root.selected_template_box, pnum);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Tip: Drag any box to move • Drag yellow corner to resize";
+                            color: Theme.text_muted;
+                            font-size: 11px;
                         }
                     }
                 }

@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::Path,
+    extract::{Path, State},
     http::{header, Response, StatusCode},
     response::Html,
     routing::get,
@@ -14,6 +14,7 @@ use std::sync::{Arc, RwLock as StdRwLock};
 use tokio::fs;
 use tracing::{error, info, warn};
 
+use crate::models::SessionModel;
 use crate::services::LoggerService;
 
 #[derive(Clone)]
@@ -21,10 +22,11 @@ pub struct WebService {
     local_ip: IpAddr,
     port: u16,
     public_url: Arc<StdRwLock<Option<String>>>,
+    session_model: Arc<SessionModel>,
 }
 
 impl WebService {
-    pub fn new(port: u16) -> Self {
+    pub fn new(port: u16, session_model: Arc<SessionModel>) -> Self {
         let local_ip = Self::detect_local_ip();
         info!(
             "WebService initialized with local IP: {}:{}",
@@ -34,6 +36,7 @@ impl WebService {
             local_ip,
             port,
             public_url: Arc::new(StdRwLock::new(None)),
+            session_model,
         }
     }
 
@@ -69,6 +72,7 @@ impl WebService {
     pub fn start_background_server(self: Arc<Self>) {
         let port = self.port;
         let public_url = self.public_url.clone();
+        let session_model = self.session_model.clone();
 
         tokio::spawn(async move {
             let app = Router::new()
@@ -81,7 +85,8 @@ impl WebService {
                 .route("/download/:id", get(handle_download))
                 .route("/raw/:id/:pose", get(handle_raw_photo))
                 .route("/raw_thumb/:id/:pose", get(handle_raw_thumb))
-                .route("/raw_download/:id/:pose", get(handle_raw_download));
+                .route("/raw_download/:id/:pose", get(handle_raw_download))
+                .with_state(session_model);
 
             let addr = SocketAddr::from(([0, 0, 0, 0], port));
             info!("Starting Photobooth Web Server on http://0.0.0.0:{}", port);
@@ -215,7 +220,7 @@ async fn handle_root() -> Html<&'static str> {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Photobooth Kiosk</title>
+    <title>Poketbooth Kiosk</title>
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0F172A; color: #F8FAFC; text-align: center; padding: 40px 20px; }
         .card { max-width: 400px; margin: 0 auto; background: #1E293B; border-radius: 24px; padding: 32px; border: 1px solid #334155; }
@@ -225,7 +230,7 @@ async fn handle_root() -> Html<&'static str> {
 </head>
 <body>
     <div class="card">
-        <h1>📸 Photobooth Kiosk</h1>
+        <h1>📸 Poketbooth</h1>
         <p>Your photos will appear here after your session!</p>
     </div>
 </body>
@@ -233,26 +238,84 @@ async fn handle_root() -> Html<&'static str> {
     )
 }
 
-async fn handle_share_page(Path(id): Path<String>) -> Html<String> {
+fn resolve_composite_path(sm: &SessionModel, sanitized_id: &str) -> PathBuf {
+    if let Ok(Some(sess)) = sm.get_session(sanitized_id) {
+        let p = PathBuf::from(&sess.composite_path);
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("output/composites").join(format!("session_{}.jpg", sanitized_id))
+}
+
+fn resolve_raw_path(sm: &SessionModel, sanitized_id: &str, pose: &str) -> PathBuf {
+    if let Ok(Some(sess)) = sm.get_session(sanitized_id) {
+        let comp = PathBuf::from(&sess.composite_path);
+        if let Some(ev_dir) = comp.parent().and_then(|p| p.parent()) {
+            let p = ev_dir.join("raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose));
+            if p.exists() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from("output/raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose))
+}
+
+async fn resolve_composite_path_existing(
+    sm: Arc<SessionModel>,
+    sanitized_id: String,
+) -> Result<Option<PathBuf>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let p = resolve_composite_path(&sm, &sanitized_id);
+        p.exists().then_some(p)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn resolve_raw_path_existing(
+    sm: Arc<SessionModel>,
+    sanitized_id: String,
+    pose: String,
+) -> Result<Option<PathBuf>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let p = resolve_raw_path(&sm, &sanitized_id, &pose);
+        p.exists().then_some(p)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+async fn handle_share_page(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Html<String> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
 
-    // Check which raw pose files exist for this session
+    // Check which raw pose files exist for this session off Tokio async workers
+    let sm_bg = sm.clone();
+    let id_bg = sanitized_id.clone();
+    let existing_poses = tokio::task::spawn_blocking(move || {
+        (1..=3u8)
+            .filter(|pose| resolve_raw_path(&sm_bg, &id_bg, &pose.to_string()).exists())
+            .collect::<Vec<u8>>()
+    })
+    .await
+    .unwrap_or_default();
+
     let mut raw_cards = String::new();
-    for pose in 1..=3u8 {
-        let raw_path = PathBuf::from("output/raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose));
-        if raw_path.exists() {
-            raw_cards.push_str(&format!(
-                r#"<div class="raw-card">
-                    <img src="/raw_thumb/{id}/{pose}" alt="Pose {pose}" loading="lazy">
-                    <a href="/raw_download/{id}/{pose}" class="btn-sm" download="pose_{pose}_{id}.jpg">⬇ Pose {pose}</a>
-                </div>"#,
-                id = sanitized_id,
-                pose = pose
-            ));
-        }
+    for pose in existing_poses {
+        raw_cards.push_str(&format!(
+            r#"<div class="raw-card">
+                <img src="/raw_thumb/{id}/{pose}" alt="Pose {pose}" loading="lazy">
+                <a href="/raw_download/{id}/{pose}" class="btn-sm" download="pose_{pose}_{id}.jpg">⬇ Pose {pose}</a>
+            </div>"#,
+            id = sanitized_id,
+            pose = pose
+        ));
     }
 
     let raw_section = if raw_cards.is_empty() {
@@ -273,7 +336,7 @@ async fn handle_share_page(Path(id): Path<String>) -> Html<String> {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Your Photobooth Memory</title>
+    <title>Your Poketbooth Memory</title>
     <style>
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
@@ -390,14 +453,14 @@ async fn handle_share_page(Path(id): Path<String>) -> Html<String> {
             <p>Save your print composite or individual DSLR shots below</p>
         </div>
         <div class="preview-wrapper">
-            <img src="/photo/{id}" alt="Photobooth Composite Photo" loading="lazy">
+            <img src="/photo/{id}" alt="Poketbooth Composite Photo" loading="lazy">
         </div>
-        <a href="/download/{id}" class="btn" download="photobooth_{id}.jpg">
+        <a href="/download/{id}" class="btn" download="poketbooth_{id}.jpg">
             📥 Save Composite Photo
         </a>
         {raw_section}
         <div class="footer">
-            Photobooth RS &bull; 300 DPI Original Quality
+            Poketbooth &bull; 300 DPI Original Quality
         </div>
     </div>
 </body>
@@ -409,7 +472,10 @@ async fn handle_share_page(Path(id): Path<String>) -> Html<String> {
     Html(html)
 }
 
-async fn handle_raw_thumb(Path((id, pose)): Path<(String, String)>) -> Result<Response<Body>, StatusCode> {
+async fn handle_raw_thumb(
+    State(sm): State<Arc<SessionModel>>,
+    Path((id, pose)): Path<(String, String)>,
+) -> Result<Response<Body>, StatusCode> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -418,16 +484,17 @@ async fn handle_raw_thumb(Path((id, pose)): Path<(String, String)>) -> Result<Re
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let path = PathBuf::from("output/raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose));
-    if !path.exists() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    let thumb_res = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
-        let img = image::open(&path)?;
+    let thumb_res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, StatusCode> {
+        let path = resolve_raw_path(&sm, &sanitized_id, &pose);
+        if !path.exists() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let img = image::open(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let resized = img.resize(480, 320, image::imageops::FilterType::Triangle);
         let mut buf = std::io::Cursor::new(Vec::new());
-        resized.write_to(&mut buf, image::ImageFormat::Jpeg)?;
+        resized
+            .write_to(&mut buf, image::ImageFormat::Jpeg)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         Ok(buf.into_inner())
     })
     .await;
@@ -439,11 +506,15 @@ async fn handle_raw_thumb(Path((id, pose)): Path<(String, String)>) -> Result<Re
             .header(header::CACHE_CONTROL, "public, max-age=86400")
             .body(Body::from(data))
             .unwrap()),
-        _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        Ok(Err(status)) => Err(status),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
-async fn handle_raw_photo(Path((id, pose)): Path<(String, String)>) -> Result<Response<Body>, StatusCode> {
+async fn handle_raw_photo(
+    State(sm): State<Arc<SessionModel>>,
+    Path((id, pose)): Path<(String, String)>,
+) -> Result<Response<Body>, StatusCode> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -452,10 +523,9 @@ async fn handle_raw_photo(Path((id, pose)): Path<(String, String)>) -> Result<Re
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let path = PathBuf::from("output/raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose));
-    if !path.exists() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let path = resolve_raw_path_existing(sm, sanitized_id, pose)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     match fs::read(&path).await {
         Ok(data) => Ok(Response::builder()
@@ -468,7 +538,10 @@ async fn handle_raw_photo(Path((id, pose)): Path<(String, String)>) -> Result<Re
     }
 }
 
-async fn handle_raw_download(Path((id, pose)): Path<(String, String)>) -> Result<Response<Body>, StatusCode> {
+async fn handle_raw_download(
+    State(sm): State<Arc<SessionModel>>,
+    Path((id, pose)): Path<(String, String)>,
+) -> Result<Response<Body>, StatusCode> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -477,10 +550,9 @@ async fn handle_raw_download(Path((id, pose)): Path<(String, String)>) -> Result
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let path = PathBuf::from("output/raw").join(format!("session_{}_pose_{}.jpg", sanitized_id, pose));
-    if !path.exists() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let path = resolve_raw_path_existing(sm, sanitized_id.clone(), pose.clone())
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     match fs::read(&path).await {
         Ok(data) => {
@@ -496,16 +568,18 @@ async fn handle_raw_download(Path((id, pose)): Path<(String, String)>) -> Result
     }
 }
 
-async fn handle_photo(Path(id): Path<String>) -> Result<Response<Body>, StatusCode> {
+async fn handle_photo(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
 
-    let path = PathBuf::from("output/composites").join(format!("session_{}.jpg", sanitized_id));
-    if !path.exists() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let path = resolve_composite_path_existing(sm, sanitized_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     match fs::read(&path).await {
         Ok(data) => {
@@ -521,16 +595,18 @@ async fn handle_photo(Path(id): Path<String>) -> Result<Response<Body>, StatusCo
     }
 }
 
-async fn handle_download(Path(id): Path<String>) -> Result<Response<Body>, StatusCode> {
+async fn handle_download(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
     let sanitized_id: String = id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
 
-    let path = PathBuf::from("output/composites").join(format!("session_{}.jpg", sanitized_id));
-    if !path.exists() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let path = resolve_composite_path_existing(sm, sanitized_id.clone())
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     match fs::read(&path).await {
         Ok(data) => {
@@ -558,15 +634,19 @@ async fn handle_logs_api() -> Response<Body> {
 }
 
 async fn handle_logs_raw() -> Response<Body> {
-    match LoggerService::read_full_log_file() {
-        Ok(content) => Response::builder()
+    match tokio::task::spawn_blocking(LoggerService::read_full_log_file).await {
+        Ok(Ok(content)) => Response::builder()
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CONTENT_DISPOSITION, "attachment; filename=\"photobooth.log\"")
             .body(Body::from(content))
             .unwrap(),
-        Err(_) => Response::builder()
+        Ok(Err(_)) => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("No log file found on kiosk."))
+            .unwrap(),
+        Err(_) => Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::from("Failed to read log file."))
             .unwrap(),
     }
 }
@@ -607,7 +687,7 @@ async fn handle_logs_page() -> Html<String> {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Photobooth RS - Remote Diagnostics & Logs</title>
+    <title>Poketbooth - Remote Diagnostics & Logs</title>
     <style>
         body {{
             margin: 0; padding: 20px;
@@ -645,7 +725,7 @@ async fn handle_logs_page() -> Html<String> {
     <div class="container">
         <div class="header">
             <div class="title">
-                <h1>📸 Photobooth RS Diagnostics <span class="badge">LIVE</span></h1>
+                <h1>📸 Poketbooth Diagnostics <span class="badge">LIVE</span></h1>
                 <p>Real-time terminal stream from remote kiosk • Auto-refreshes every 3s</p>
             </div>
             <div class="actions">

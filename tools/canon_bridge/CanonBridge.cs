@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Printing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -20,6 +23,22 @@ namespace CanonBridge
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDllDirectory(string lpPathName);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PRINTER_INFO_2
+        {
+            public IntPtr pServerName, pPrinterName, pShareName, pPortName, pDriverName, pComment, pLocation, pDevMode, pSepFile, pPrintProcessor, pDatatype, pParameters, pSecurityDescriptor;
+            public uint Attributes, Priority, DefaultPriority, StartTime, UntilTime, Status, cJobs, AveragePPM;
+        }
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+
+        [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool GetPrinter(IntPtr hPrinter, int Level, IntPtr pPrinter, int cbBuf, out int pcbNeeded);
+
+        [DllImport("winspool.drv", SetLastError = true)]
+        private static extern bool ClosePrinter(IntPtr hPrinter);
 
         private static readonly object _lvLock = new object();
         private static byte[] _latestLvJpeg = null;
@@ -449,12 +468,18 @@ namespace CanonBridge
                     {
                         bool connected = (_sdk != null && _sdk.IsConnected) || _captureInProgress;
                         bool lvActive = (!_captureInProgress && _sdk != null && _sdk.IsConnected && _lvStarted);
+                        int battery = -1;
+                        if (_sdk != null && _sdk.IsConnected && !_captureInProgress)
+                        {
+                            try { battery = _sdk.Battery; } catch { }
+                        }
                         string json = string.Format(
-                            "{{\"connected\":{0},\"model\":\"{1}\",\"live_view\":{2},\"capturing\":{3},\"error\":\"{4}\"}}",
+                            "{{\"connected\":{0},\"model\":\"{1}\",\"live_view\":{2},\"capturing\":{3},\"battery\":{4},\"error\":\"{5}\"}}",
                             connected ? "true" : "false",
                             EscapeJson(_cameraModel),
                             lvActive ? "true" : "false",
                             _captureInProgress ? "true" : "false",
+                            battery,
                             EscapeJson(_lastError)
                         );
                         WriteHttpBytes(stream, 200, "OK", "application/json", Encoding.UTF8.GetBytes(json));
@@ -587,7 +612,7 @@ namespace CanonBridge
 
                             if (sdkReady)
                             {
-                                Thread.Sleep(100);
+                                Thread.Sleep(40);
                                 bool afTriggered = false;
                                 SafeStaInvoke(delegate
                                 {
@@ -602,9 +627,15 @@ namespace CanonBridge
                                     }
                                     catch (Exception ex)
                                     {
-                                        Log("CapturePhoto() threw (" + ex.Message + "), falling back to CapturePhotoNoAf()");
+                                        Log("CapturePhoto() threw (" + ex.Message + "), resetting shutter & falling back to CapturePhotoNoAf()");
                                         try
                                         {
+                                            if (_sdk != null && _sdk.Camera != null)
+                                            {
+                                                try { ((EosCamera)_sdk.Camera).ResetShutterButton(); } catch { }
+                                                try { ((EosCamera)_sdk.Camera).Unlock(); } catch { }
+                                            }
+                                            Thread.Sleep(250);
                                             if (_sdk != null && _sdk.IsConnected)
                                             {
                                                 _sdk.CapturePhotoNoAf();
@@ -621,14 +652,18 @@ namespace CanonBridge
 
                                 if (afTriggered)
                                 {
-                                    captured = _captureDone.Wait(4800);
+                                    captured = _captureDone.Wait(2500);
                                     if (!captured)
                                     {
-                                        Log("CapturePhoto did not complete within 4800ms, retrying CapturePhotoNoAf()");
+                                        Log("CapturePhoto did not complete within 2500ms, retrying CapturePhotoNoAf()");
                                         SafeStaInvoke(delegate
                                         {
                                             try
                                             {
+                                                if (_sdk != null && _sdk.Camera != null)
+                                                {
+                                                    try { ((EosCamera)_sdk.Camera).ResetShutterButton(); } catch { }
+                                                }
                                                 if (_sdk != null && _sdk.IsConnected)
                                                     _sdk.CapturePhotoNoAf();
                                             }
@@ -638,19 +673,25 @@ namespace CanonBridge
                                                 Log("Retry CapturePhotoNoAf() threw: " + ex2.Message);
                                             }
                                         });
-                                        captured = _captureDone.Wait(6500);
+                                        captured = _captureDone.Wait(4500);
                                     }
                                 }
                             }
 
                             if (!captured || !File.Exists(dest) || new FileInfo(dest).Length <= 10000)
                             {
-                                Log("In-session capture incomplete (captured=" + captured + ", err=" + (_captureError ?? captureErr ?? "none") + "), falling back to CameraControlCmd.exe");
-                                SafeStaInvoke(CleanupCamera);
-                                Thread.Sleep(150);
-                                string cliErr = RunDigiCamControlCli(dest);
-                                SafeStaInvoke(TryConnectCamera);
-                                captureErr = cliErr;
+                                int bat = -1;
+                                try { if (_sdk != null && _sdk.IsConnected) bat = _sdk.Battery; } catch { }
+                                string baseErr = _captureError ?? captureErr ?? "Camera did not return a photo";
+                                if (bat >= 0 && bat <= 20)
+                                {
+                                    captureErr = string.Format("Camera Busy / Battery Low ({0}%) - Charge battery or switch OFF/ON: {1}", bat, baseErr);
+                                }
+                                else
+                                {
+                                    captureErr = "Camera Busy or Not Ready (Check Battery/Menu/OFF-ON): " + baseErr;
+                                }
+                                Log("In-session capture failed fast (captured=" + captured + ", bat=" + bat + "%, err=" + baseErr + ")");
                             }
                             else
                             {
@@ -661,7 +702,7 @@ namespace CanonBridge
 
                             if (_wantLiveView)
                             {
-                                Thread.Sleep(80);
+                                Thread.Sleep(30);
                                 SafeStaInvoke(delegate
                                 {
                                     try
@@ -690,6 +731,72 @@ namespace CanonBridge
                             {
                                 WriteHttpText(stream, 500, "Internal Server Error", "Photo file was not created");
                             }
+                        }
+                    }
+                    else if (path == "/printer/status")
+                    {
+                        string primary = query.ContainsKey("printer") ? query["printer"] : "";
+                        string fallback = query.ContainsKey("fallback") ? query["fallback"] : "";
+                        string resolved = ResolveInstalledPrinter(primary, fallback);
+                        if (string.IsNullOrEmpty(resolved))
+                        {
+                            WriteHttpText(stream, 200, "OK", "NotFound");
+                        }
+                        else
+                        {
+                            string healthReason;
+                            if (CheckPrinterHealth(resolved, out healthReason))
+                            {
+                                WriteHttpText(stream, 200, "OK", "Ready:" + resolved);
+                            }
+                            else
+                            {
+                                WriteHttpText(stream, 200, "OK", healthReason);
+                            }
+                        }
+                    }
+                    else if (path == "/print")
+                    {
+                        string imgPath = query.ContainsKey("path") ? query["path"] : "";
+                        string primary = query.ContainsKey("printer") ? query["printer"] : "";
+                        string fallback = query.ContainsKey("fallback") ? query["fallback"] : "";
+                        int copies = 1;
+                        if (query.ContainsKey("copies")) int.TryParse(query["copies"], out copies);
+                        if (copies < 1) copies = 1;
+
+                        if (string.IsNullOrEmpty(imgPath) || !File.Exists(imgPath))
+                        {
+                            WriteHttpText(stream, 400, "Bad Request", "Print image not found");
+                            return;
+                        }
+
+                        string resolved = ResolveInstalledPrinter(primary, fallback);
+                        if (string.IsNullOrEmpty(resolved))
+                        {
+                            Log("Print skipped (not queued) — printer not found: primary='" + primary + "', fallback='" + fallback + "'");
+                            WriteHttpText(stream, 503, "Service Unavailable", "Printer not found — not queued");
+                            return;
+                        }
+
+                        string healthReason;
+                        if (!CheckPrinterHealth(resolved, out healthReason))
+                        {
+                            Log("Print blocked (not queued) — printer '" + resolved + "' is " + healthReason);
+                            WriteHttpText(stream, 503, "Service Unavailable", "Printer '" + resolved + "' is " + healthReason + " — not queued");
+                            return;
+                        }
+
+                        try
+                        {
+                            var printSw = Stopwatch.StartNew();
+                            PrintImageDirect(imgPath, resolved, copies);
+                            Log("Printed " + copies + " copy(s) to '" + resolved + "' in " + printSw.ElapsedMilliseconds + "ms");
+                            WriteHttpText(stream, 200, "OK", "Printed to " + resolved);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log("Direct print error: " + ex.Message);
+                            WriteHttpText(stream, 500, "Internal Server Error", ex.Message);
                         }
                     }
                     else if (path == "/shutdown")
@@ -786,6 +893,123 @@ namespace CanonBridge
                 stream.Write(body, 0, body.Length);
             }
             stream.Flush();
+        }
+
+        private static string ResolveInstalledPrinter(string primary, string fallback)
+        {
+            string firstMatch = null;
+            foreach (string installed in PrinterSettings.InstalledPrinters)
+            {
+                if (!string.IsNullOrEmpty(primary) && string.Equals(installed, primary, StringComparison.OrdinalIgnoreCase))
+                    return installed;
+                if (firstMatch == null && !string.IsNullOrEmpty(fallback) && string.Equals(installed, fallback, StringComparison.OrdinalIgnoreCase))
+                    firstMatch = installed;
+            }
+            return firstMatch;
+        }
+
+        private static bool CheckPrinterHealth(string printerName, out string reason)
+        {
+            reason = "Ready";
+            IntPtr h;
+            if (!OpenPrinter(printerName, out h, IntPtr.Zero))
+            {
+                reason = "NotFound";
+                return false;
+            }
+            try
+            {
+                int needed;
+                GetPrinter(h, 2, IntPtr.Zero, 0, out needed);
+                if (needed <= 0)
+                {
+                    reason = "Offline";
+                    return false;
+                }
+                IntPtr buf = Marshal.AllocHGlobal(needed);
+                try
+                {
+                    if (!GetPrinter(h, 2, buf, needed, out needed))
+                    {
+                        reason = "Offline";
+                        return false;
+                    }
+                    PRINTER_INFO_2 info = (PRINTER_INFO_2)Marshal.PtrToStructure(buf, typeof(PRINTER_INFO_2));
+                    const uint PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x00000400;
+                    const uint PRINTER_STATUS_ERROR = 0x00000002;
+                    const uint PRINTER_STATUS_PAPER_JAM = 0x00000008;
+                    const uint PRINTER_STATUS_PAPER_OUT = 0x00000010;
+                    const uint PRINTER_STATUS_PAPER_PROBLEM = 0x00000040;
+                    const uint PRINTER_STATUS_OFFLINE = 0x00000080;
+                    const uint PRINTER_STATUS_NOT_AVAILABLE = 0x00001000;
+                    const uint PRINTER_STATUS_DOOR_OPEN = 0x00400000;
+
+                    if ((info.Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0
+                        || (info.Status & PRINTER_STATUS_OFFLINE) != 0
+                        || (info.Status & PRINTER_STATUS_NOT_AVAILABLE) != 0)
+                    {
+                        reason = "Offline";
+                        return false;
+                    }
+                    if ((info.Status & PRINTER_STATUS_PAPER_JAM) != 0)
+                    {
+                        reason = "Error: Paper Jam";
+                        return false;
+                    }
+                    if ((info.Status & PRINTER_STATUS_PAPER_OUT) != 0)
+                    {
+                        reason = "Error: Paper Out";
+                        return false;
+                    }
+                    if ((info.Status & PRINTER_STATUS_DOOR_OPEN) != 0)
+                    {
+                        reason = "Error: Door Open";
+                        return false;
+                    }
+                    if ((info.Status & (PRINTER_STATUS_ERROR | PRINTER_STATUS_PAPER_PROBLEM)) != 0)
+                    {
+                        reason = "Error: Printer Fault";
+                        return false;
+                    }
+                    return true;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buf);
+                }
+            }
+            finally
+            {
+                ClosePrinter(h);
+            }
+        }
+
+        private static void PrintImageDirect(string imagePath, string printerName, int copies)
+        {
+            using (Image img = Image.FromFile(imagePath))
+            {
+                bool landscape = img.Width > img.Height;
+                for (int i = 0; i < copies; i++)
+                {
+                    using (var pd = new PrintDocument())
+                    {
+                        pd.PrinterSettings.PrinterName = printerName;
+                        pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+                        pd.OriginAtMargins = false;
+                        pd.DefaultPageSettings.Landscape = landscape;
+                        pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
+                        {
+                            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
+                            e.Graphics.CompositingQuality = CompositingQuality.HighQuality;
+                            e.Graphics.DrawImage(img, e.PageBounds);
+                            e.HasMorePages = false;
+                        };
+                        pd.Print();
+                    }
+                }
+            }
         }
 
         private static string EscapeJson(string s)

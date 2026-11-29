@@ -1,14 +1,20 @@
-import { Theme } from "../theme.slint";
+import { Theme, EventTemplateItem } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
+import { KioskChipButton } from "../components/kiosk_chip_button.slint";
+import { SparkleIcon, CameraIcon, PrinterIcon, QrIcon, ArrowLeftIcon } from "../components/icons.slint";
 
 export component IdleView {
     callback start_session();
-    callback open_admin();
+    callback back_to_events();
     callback select_template(string);
 
-    in property <int> admin_tap_count: 0;
     in property <string> active_template_id: "default-4r-3pose";
     in property <bool> allow_guest_layout_choice: true;
+    in property <[EventTemplateItem]> event_templates: [];
+    in property <string> status_message: "";
+    in property <bool> is_session_transitioning: false;
+    property <int> template_page: 0;
+    property <int> total_pages: max(1, ceil(root.event_templates.length / 3));
 
     Rectangle {
         width: 100%;
@@ -52,14 +58,24 @@ export component IdleView {
                     border-width: 1px;
                     border-color: Theme.border_highlight;
 
-                    Text {
-                        text: "✨ VINTAGE PHOTO STUDIO";
-                        color: #a5b4fc;
-                        font-size: 13px;
-                        font-weight: 700;
-                        letter-spacing: 2px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        SparkleIcon {
+                            width: 15px;
+                            height: 15px;
+                            y: 14px;
+                            icon_color: #a5b4fc;
+                        }
+                        Text {
+                            text: "POKETBOOTH STUDIO";
+                            color: #a5b4fc;
+                            font-size: 13px;
+                            font-weight: 700;
+                            letter-spacing: 2px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }
@@ -80,7 +96,7 @@ export component IdleView {
                 horizontal-alignment: center;
             }
 
-            // Feature Journey Badges
+            // Feature Journey Badges (native Slint vector icons)
             HorizontalLayout {
                 alignment: center;
                 spacing: 16px;
@@ -95,9 +111,16 @@ export component IdleView {
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
+                        spacing: 8px;
                         alignment: center;
+                        CameraIcon {
+                            width: 16px;
+                            height: 16px;
+                            y: 10px;
+                            icon_color: #c7d2fe;
+                        }
                         Text {
-                            text: "📷 3-Pose Studio";
+                            text: "3-Pose Studio";
                             color: #c7d2fe;
                             font-size: 13px;
                             font-weight: 700;
@@ -116,9 +139,16 @@ export component IdleView {
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
+                        spacing: 8px;
                         alignment: center;
+                        PrinterIcon {
+                            width: 16px;
+                            height: 16px;
+                            y: 10px;
+                            icon_color: #fbcfe8;
+                        }
                         Text {
-                            text: "🖨️ 300 DPI Instant Print";
+                            text: "300 DPI Instant Print";
                             color: #fbcfe8;
                             font-size: 13px;
                             font-weight: 700;
@@ -137,9 +167,16 @@ export component IdleView {
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 16px;
+                        spacing: 8px;
                         alignment: center;
+                        QrIcon {
+                            width: 16px;
+                            height: 16px;
+                            y: 10px;
+                            icon_color: #a7f3d0;
+                        }
                         Text {
-                            text: "📲 Scan QR to Phone";
+                            text: "Scan QR to Phone";
                             color: #a7f3d0;
                             font-size: 13px;
                             font-weight: 700;
@@ -152,105 +189,138 @@ export component IdleView {
             // Spacing
             Rectangle { height: 8px; }
 
-            // Layout Selector: Choose format before starting (if allowed by Admin)
-            if root.allow_guest_layout_choice : HorizontalLayout {
-                alignment: center;
-                spacing: 20px;
+            // Dynamic Event Template Selector (3 cards per page when Guest Pick is ON)
+            if root.allow_guest_layout_choice && root.event_templates.length > 0 : VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 0px;
 
-                // Option A: 4R Postcard
-                Rectangle {
-                    width: 240px;
-                    height: 80px;
-                    border-radius: Theme.radius_md;
-                    background: root.active_template_id == "default-4r-3pose" ? rgba(99, 102, 241, 0.25) : rgba(30, 41, 59, 0.6);
-                    border-width: root.active_template_id == "default-4r-3pose" ? 2px : 1px;
-                    border-color: root.active_template_id == "default-4r-3pose" ? #818cf8 : #334155;
+                    for tmpl[idx] in root.event_templates : Rectangle {
+                        property <bool> in_page: idx >= root.template_page * 3 && idx < (root.template_page + 1) * 3;
+                        width: in_page ? 256px : 0px;
+                        height: 88px;
+                        visible: in_page;
+                        clip: true;
 
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        clicked => {
-                            root.select_template("default-4r-3pose");
-                        }
-                    }
+                        Rectangle {
+                            x: 8px;
+                            y: (!root.is_session_transitioning && ta.pressed) ? 1px : 0px;
+                            width: 240px;
+                            height: 86px;
+                            border-radius: Theme.radius_md;
+                            opacity: root.is_session_transitioning ? 0.45 : (ta.pressed ? 0.88 : 1.0);
+                            background: root.is_session_transitioning
+                                ? (root.active_template_id == tmpl.id ? rgba(99, 102, 241, 0.25) : rgba(30, 41, 59, 0.65))
+                                : (ta.pressed ? rgba(99, 102, 241, 0.42)
+                                : (ta.has-hover ? rgba(99, 102, 241, 0.28)
+                                : (root.active_template_id == tmpl.id ? rgba(99, 102, 241, 0.25) : rgba(30, 41, 59, 0.65))));
+                            border-width: ((!root.is_session_transitioning && ta.pressed) || root.active_template_id == tmpl.id) ? 2px : 1px;
+                            border-color: root.is_session_transitioning
+                                ? (root.active_template_id == tmpl.id ? #818cf8 : #334155)
+                                : (ta.pressed ? #c7d2fe
+                                : (ta.has-hover ? #a5b4fc
+                                : (root.active_template_id == tmpl.id ? #818cf8 : #334155)));
 
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 12px;
-                        alignment: center;
+                            animate background { duration: 60ms; }
+                            animate border-color { duration: 60ms; }
+                            animate opacity { duration: 50ms; }
+                            animate y { duration: 45ms; }
 
-                        Text {
-                            text: "🖼️";
-                            font-size: 28px;
-                            vertical-alignment: center;
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-
-                            Text {
-                                text: "4R Postcard";
-                                color: root.active_template_id == "default-4r-3pose" ? #ffffff : #cbd5e1;
-                                font-size: 15px;
-                                font-weight: 800;
+                            ta := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: !root.is_session_transitioning;
+                                mouse-cursor: root.is_session_transitioning ? default : pointer;
+                                clicked => {
+                                    if (!root.is_session_transitioning) {
+                                        root.select_template(tmpl.id);
+                                    }
+                                }
                             }
-                            Text {
-                                text: "1800 × 1200 • 3 Poses";
-                                color: root.active_template_id == "default-4r-3pose" ? #a5b4fc : #64748b;
-                                font-size: 12px;
-                                font-weight: 600;
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 12px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 56px;
+                                    height: 56px;
+                                    y: 15px;
+                                    border-radius: 8px;
+                                    background: #0f172a;
+                                    clip: true;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: tmpl.thumbnail;
+                                        image-fit: contain;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 3px;
+
+                                    Text {
+                                        text: tmpl.name;
+                                        color: root.active_template_id == tmpl.id ? #ffffff : #cbd5e1;
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: tmpl.paper_size + " • " + tmpl.orientation;
+                                        color: root.active_template_id == tmpl.id ? #a5b4fc : #64748b;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Option B: 2x6 Photo Strip
-                Rectangle {
-                    width: 240px;
-                    height: 80px;
-                    border-radius: Theme.radius_md;
-                    background: root.active_template_id == "default-2x6-strip" ? rgba(236, 72, 153, 0.25) : rgba(30, 41, 59, 0.6);
-                    border-width: root.active_template_id == "default-2x6-strip" ? 2px : 1px;
-                    border-color: root.active_template_id == "default-2x6-strip" ? #ec4899 : #334155;
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
+                if root.event_templates.length > 3 : HorizontalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    KioskChipButton {
+                        width: 44px;
+                        height: 32px;
+                        radius: Theme.radius_pill;
+                        text: "<";
+                        font_size: 15px;
+                        font_weight: 800;
+                        enabled: root.template_page > 0;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
                         clicked => {
-                            root.select_template("default-2x6-strip");
+                            if (root.template_page > 0) { root.template_page -= 1; }
                         }
                     }
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 12px;
-                        alignment: center;
-
-                        Text {
-                            text: "🎞️";
-                            font-size: 28px;
-                            vertical-alignment: center;
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            spacing: 2px;
-
-                            Text {
-                                text: "2x6 Strip Cut";
-                                color: root.active_template_id == "default-2x6-strip" ? #ffffff : #cbd5e1;
-                                font-size: 15px;
-                                font-weight: 800;
-                            }
-                            Text {
-                                text: "Double Strip • 3 Poses";
-                                color: root.active_template_id == "default-2x6-strip" ? #f472b6 : #64748b;
-                                font-size: 12px;
-                                font-weight: 600;
-                            }
+                    Text {
+                        text: (root.template_page + 1) + " / " + root.total_pages;
+                        color: Theme.text_secondary;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    KioskChipButton {
+                        width: 44px;
+                        height: 32px;
+                        radius: Theme.radius_pill;
+                        text: ">";
+                        font_size: 15px;
+                        font_weight: 800;
+                        enabled: root.template_page + 1 < root.total_pages;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => {
+                            if (root.template_page + 1 < root.total_pages) { root.template_page += 1; }
                         }
                     }
                 }
@@ -259,18 +329,49 @@ export component IdleView {
             // Spacing
             Rectangle { height: 8px; }
 
-            // Pulsing Call To Action Button
+            if root.status_message != "" : HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 480px;
+                    height: 38px;
+                    border-radius: Theme.radius_sm;
+                    background: rgba(239, 68, 68, 0.16);
+                    border-width: 1px;
+                    border-color: Theme.error;
+                    clip: true;
+
+                    Text {
+                        width: parent.width - 24px;
+                        x: 12px;
+                        text: root.status_message;
+                        color: #fca5a5;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Call To Action Button
             HorizontalLayout {
                 alignment: center;
                 cta_btn := AnimatedButton {
                     text: "TOUCH TO START";
+                    busy_text: "STARTING SESSION...";
                     font_size: 24px;
+                    width: 360px;
                     btn_width: 360px;
                     btn_height: 80px;
                     primary: true;
+                    enabled: !root.is_session_transitioning;
+                    busy: root.is_session_transitioning;
 
                     clicked => {
-                        root.start_session();
+                        if (!root.is_session_transitioning) {
+                            root.start_session();
+                        }
                     }
                 }
             }
@@ -284,30 +385,39 @@ export component IdleView {
             }
         }
 
-        // Admin Gear Button (Top-Right Corner - 1 Click to Open PIN Pad)
+        // Clean Back Icon Button (Top-Left Corner -> Return to Event Hub)
         Rectangle {
-            x: root.width - 64px;
+            x: 16px;
             y: 16px;
             width: 44px;
             height: 44px;
             border-radius: Theme.radius_pill;
-            background: #1e293b;
+            opacity: root.is_session_transitioning ? 0.45 : (back_ta.pressed ? 0.88 : 1.0);
+            background: (!root.is_session_transitioning && back_ta.pressed) ? #334155
+                : ((!root.is_session_transitioning && back_ta.has-hover) ? #253349 : rgba(30, 41, 59, 0.75));
             border-width: 1px;
-            border-color: #334155;
+            border-color: (!root.is_session_transitioning && back_ta.has-hover) ? Theme.primary : #334155;
 
-            TouchArea {
-                width: 100%;
-                height: 100%;
+            animate background { duration: 60ms; }
+            animate border-color { duration: 60ms; }
+            animate opacity { duration: 50ms; }
+
+            back_ta := TouchArea {
+                enabled: !root.is_session_transitioning;
+                mouse-cursor: root.is_session_transitioning ? default : pointer;
                 clicked => {
-                    root.open_admin();
+                    if (!root.is_session_transitioning) {
+                        root.back_to_events();
+                    }
                 }
             }
 
-            Text {
-                text: "⚙️";
-                font-size: 18px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            ArrowLeftIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 18px;
+                height: 18px;
+                icon_color: Theme.text_secondary;
             }
         }
     }

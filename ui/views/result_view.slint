@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
+import { ArrowRightIcon, ImageIcon, QrIcon, PrinterIcon } from "../components/icons.slint";
 
 export component ResultView {
     width: 100%;
@@ -11,6 +12,7 @@ export component ResultView {
     in property <string> status_message: "";
     in property <int> auto_return_seconds: 25;
     in property <bool> is_printing_busy: false;
+    in property <bool> is_session_transitioning: false;
     in property <bool> auto_print_enabled: true;
 
     callback print_session();
@@ -49,7 +51,7 @@ export component ResultView {
                         HorizontalLayout {
                             padding-left: 16px;
                             padding-right: 16px;
-                            spacing: 8px;
+                            spacing: 10px;
                             alignment: center;
                             Text {
                                 text: "1. REVIEW PHOTO";
@@ -58,11 +60,11 @@ export component ResultView {
                                 font-weight: 800;
                                 vertical-alignment: center;
                             }
-                            Text {
-                                text: "➔";
-                                color: #475569;
-                                font-size: 12px;
-                                vertical-alignment: center;
+                            ArrowRightIcon {
+                                y: 15px;
+                                width: 14px;
+                                height: 14px;
+                                icon_color: #64748b;
                             }
                             Text {
                                 text: "2. SCAN QR TO SAVE";
@@ -71,11 +73,11 @@ export component ResultView {
                                 font-weight: 800;
                                 vertical-alignment: center;
                             }
-                            Text {
-                                text: "➔";
-                                color: #475569;
-                                font-size: 12px;
-                                vertical-alignment: center;
+                            ArrowRightIcon {
+                                y: 15px;
+                                width: 14px;
+                                height: 14px;
+                                icon_color: #64748b;
                             }
                             Text {
                                 text: "3. TAP PRINT PHOTO";
@@ -90,7 +92,7 @@ export component ResultView {
 
                 // Manual print / stay-on-screen badge (no auto-reset)
                 Rectangle {
-                    width: 240px;
+                    width: 220px;
                     height: 44px;
                     border-radius: Theme.radius_pill;
                     background: Theme.surface;
@@ -100,8 +102,14 @@ export component ResultView {
                     HorizontalLayout {
                         alignment: center;
                         spacing: 8px;
+                        ImageIcon {
+                            y: 14px;
+                            width: 16px;
+                            height: 16px;
+                            icon_color: #a5b4fc;
+                        }
                         Text {
-                            text: "🖼️ PREVIEW READY";
+                            text: "PREVIEW READY";
                             color: #a5b4fc;
                             font-size: 13px;
                             font-weight: 800;
@@ -162,13 +170,23 @@ export component ResultView {
                             spacing: 10px;
                             alignment: center;
 
-                            Text {
-                                text: "📱 1. SCAN QR TO DOWNLOAD";
-                                color: #818cf8;
-                                font-size: 15px;
-                                font-weight: 800;
-                                letter-spacing: 0.5px;
-                                horizontal-alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                QrIcon {
+                                    y: 2px;
+                                    width: 16px;
+                                    height: 16px;
+                                    icon_color: #818cf8;
+                                }
+                                Text {
+                                    text: "1. SCAN QR TO DOWNLOAD";
+                                    color: #818cf8;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                    letter-spacing: 0.5px;
+                                    vertical-alignment: center;
+                                }
                             }
 
                             HorizontalLayout {
@@ -194,8 +212,8 @@ export component ResultView {
 
                             Text {
                                 text: root.qr_is_public
-                                    ? "🌐 Works on 4G/5G & WiFi — scan with phone camera to save composite & DSLR shots."
-                                    : "📶 Connect to booth WiFi & scan QR Code to save composite & DSLR shots.";
+                                    ? "Works on 4G/5G & WiFi - scan with phone camera to save composite & DSLR shots."
+                                    : "Connect to booth WiFi & scan QR Code to save composite & DSLR shots.";
                                 color: Theme.text_secondary;
                                 font-size: 12px;
                                 horizontal-alignment: center;
@@ -210,14 +228,18 @@ export component ResultView {
                             background: rgba(16, 185, 129, 0.15);
                             border-width: 1px;
                             border-color: Theme.success;
+                            clip: true;
 
                             Text {
+                                width: parent.width - 20px;
+                                x: 10px;
                                 text: root.status_message;
                                 color: #34d399;
                                 font-size: 12px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
 
@@ -225,24 +247,37 @@ export component ResultView {
                         VerticalLayout {
                             spacing: 10px;
 
-                            Text {
-                                text: "🖨️ 2. PRINT & ACTIONS";
-                                color: Theme.text_muted;
-                                font-size: 12px;
-                                font-weight: 700;
-                                letter-spacing: 0.5px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                PrinterIcon {
+                                    y: 1px;
+                                    width: 14px;
+                                    height: 14px;
+                                    icon_color: Theme.text_muted;
+                                }
+                                Text {
+                                    text: "2. PRINT & ACTIONS";
+                                    color: Theme.text_muted;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.5px;
+                                    vertical-alignment: center;
+                                }
                             }
 
                             AnimatedButton {
-                                text: root.is_printing_busy ? "🖨️ SENDING TO PRINTER..." : "🖨️ PRINT PHOTO";
-                                btn_width: 360px;
+                                text: "PRINT PHOTO";
+                                busy_text: "SENDING TO PRINTER...";
+                                width: 100%;
                                 btn_height: 52px;
                                 font_size: 15px;
-                                primary: !root.is_printing_busy;
-                                enabled: !root.is_printing_busy;
+                                primary: true;
+                                enabled: !root.is_printing_busy && !root.is_session_transitioning;
+                                busy: root.is_printing_busy;
 
                                 clicked => {
-                                    if (!root.is_printing_busy) {
+                                    if (!root.is_printing_busy && !root.is_session_transitioning) {
                                         root.print_session();
                                     }
                                 }
@@ -252,26 +287,36 @@ export component ResultView {
                                 spacing: 10px;
 
                                 AnimatedButton {
-                                    text: "🔄 RETAKE";
-                                    btn_width: 175px;
+                                    text: "RETAKE";
+                                    busy_text: "STARTING...";
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
                                     btn_height: 46px;
                                     font_size: 13px;
                                     primary: false;
+                                    enabled: !root.is_session_transitioning && !root.is_printing_busy;
 
                                     clicked => {
-                                        root.retake_session();
+                                        if (!root.is_session_transitioning && !root.is_printing_busy) {
+                                            root.retake_session();
+                                        }
                                     }
                                 }
 
                                 AnimatedButton {
-                                    text: "✨ DONE";
-                                    btn_width: 175px;
+                                    text: "DONE";
+                                    busy_text: "CLOSING...";
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
                                     btn_height: 46px;
                                     font_size: 13px;
                                     primary: false;
+                                    enabled: !root.is_session_transitioning && !root.is_printing_busy;
 
                                     clicked => {
-                                        root.finish_session();
+                                        if (!root.is_session_transitioning && !root.is_printing_busy) {
+                                            root.finish_session();
+                                        }
                                     }
                                 }
                             }

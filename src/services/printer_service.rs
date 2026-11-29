@@ -80,6 +80,32 @@ impl DnpRx1hsPrinter {
             strip_preset_printer_name: strip_preset,
         }
     }
+
+    /// Cancels leftover offline/errored/stale (>5 min) Windows Print Spooler jobs so old sheets never ambush on reconnect.
+    pub fn purge_stale_jobs(primary: &str, strip: &str) {
+        let primary_esc = primary.replace('\'', "''");
+        let strip_esc = strip.replace('\'', "''");
+        let ps_cmd = format!(
+            "$cutoff = (Get-Date).AddMinutes(-5); foreach ($pn in @('{p}','{s}') | Select-Object -Unique) {{ if ([string]::IsNullOrWhiteSpace($pn)) {{ continue }}; Get-PrintJob -PrinterName $pn -ErrorAction SilentlyContinue | Where-Object {{ $_.JobStatus -match 'Error|Offline|Restarted' -or $_.SubmittedTime -lt $cutoff }} | ForEach-Object {{ Remove-PrintJob -InputObject $_ -ErrorAction SilentlyContinue; Write-Output \"Purged stale job $($_.Id) on $pn\" }} }}",
+            p = primary_esc,
+            s = strip_esc
+        );
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            if let Ok(out) = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps_cmd])
+                .creation_flags(0x08000000)
+                .output()
+            {
+                let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !msg.is_empty() {
+                    info!("Spooler startup cleanup: {}", msg);
+                }
+            }
+        }
+    }
 }
 
 impl PrinterProvider for DnpRx1hsPrinter {
@@ -91,25 +117,56 @@ impl PrinterProvider for DnpRx1hsPrinter {
             &self.default_printer_name
         };
 
+        // Fast path via CanonBridge winspool check (<2ms)
+        if let Ok(client) = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+        {
+            if let Ok(resp) = client
+                .get("http://127.0.0.1:5513/printer/status")
+                .query(&[
+                    ("printer", target_printer.as_str()),
+                    ("fallback", self.default_printer_name.as_str()),
+                ])
+                .send()
+            {
+                if resp.status().is_success() {
+                    let text = resp.text().unwrap_or_default().trim().to_string();
+                    if text.starts_with("Ready:") {
+                        return Ok("Ready".to_string());
+                    }
+                    if !text.is_empty() {
+                        return Ok(text);
+                    }
+                }
+            }
+        }
+
+        let target_esc = target_printer.replace('\'', "''");
         let ps_cmd = format!(
-            "$p = Get-CimInstance Win32_Printer -Filter \"Name = '{}'\" -ErrorAction SilentlyContinue; if ($null -eq $p) {{ 'NotFound' }} elseif ($p.WorkOffline) {{ 'Offline' }} elseif ($p.PrinterStatus -eq 1 -or $p.DetectedErrorState -ne 0) {{ 'Error: Paper Out or Jam' }} else {{ 'Ready' }}",
-            target_printer
+            "$p = Get-CimInstance Win32_Printer -Filter \"Name = '{}'\" -ErrorAction SilentlyContinue; if ($null -eq $p) {{ 'NotFound' }} elseif ($p.WorkOffline -or $p.PrinterStatus -eq 7 -or $p.ExtendedPrinterStatus -eq 7 -or $p.Status -eq 'Unknown') {{ 'Offline' }} elseif ($p.PrinterStatus -eq 1 -or ($p.DetectedErrorState -ne 0 -and $p.DetectedErrorState -ne 2)) {{ 'Error: Paper Out or Jam' }} else {{ 'Ready' }}",
+            target_esc
         );
 
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps_cmd])
-            .output();
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", &ps_cmd]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let output = cmd.output();
 
         match output {
             Ok(out) => {
                 let status = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if status.is_empty() || status == "NotFound" {
-                    Ok("Ready".to_string()) // If printer not installed on dev machine, allow spool attempt
+                if status.is_empty() {
+                    Ok("NotFound".to_string())
                 } else {
                     Ok(status)
                 }
             }
-            Err(_) => Ok("Ready".to_string()),
+            Err(_) => Ok("Offline".to_string()),
         }
     }
 
@@ -140,8 +197,43 @@ impl PrinterProvider for DnpRx1hsPrinter {
         let clean_path = abs_path.to_string_lossy().replace('/', "\\");
         let num_copies = copies.max(1);
 
-        // Native Windows .NET System.Drawing.Printing.PrintDocument
-        // Directly spools raw bitmap to DNP printer driver without relying on external viewers
+        // Fast path: dispatch through already-warm CanonBridge .NET process (checks WorkOffline BEFORE spooling)
+        if let Ok(client) = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+        {
+            if let Ok(resp) = client
+                .get("http://127.0.0.1:5513/print")
+                .query(&[
+                    ("path", clean_path.as_str()),
+                    ("printer", target_printer),
+                    ("fallback", self.default_printer_name.as_str()),
+                    ("copies", &num_copies.to_string()),
+                ])
+                .send()
+            {
+                if resp.status().is_success() {
+                    info!("Successfully spooled print job via CanonBridge to '{}'", target_printer);
+                    return Ok(());
+                }
+                let status = resp.status();
+                let body = resp.text().unwrap_or_default();
+                // Do NOT fall back to PowerShell if CanonBridge explicitly refused because printer is Offline/NotFound/Fault
+                if status.as_u16() == 503
+                    || body.contains("Offline")
+                    || body.contains("not found")
+                    || body.contains("Error:")
+                    || body.contains("not queued")
+                {
+                    tracing::warn!("Print aborted without queueing: {}", body);
+                    anyhow::bail!("{}", body);
+                }
+                tracing::warn!("CanonBridge /print returned {} ({}), falling back to PowerShell PrintDocument", status, body);
+            }
+        }
+
+        // Fallback: Native Windows .NET System.Drawing.Printing.PrintDocument via PowerShell
+        // Refuse to queue if printer is unplugged / offline / in error state
         let ps_script = format!(
             r#"
 Add-Type -AssemblyName System.Drawing
@@ -149,6 +241,16 @@ $target = '{target_printer}'
 $printers = Get-Printer | Select-Object -ExpandProperty Name
 if ($printers -notcontains $target) {{
     $target = '{default_printer}'
+}}
+$wmiP = Get-CimInstance Win32_Printer -Filter "Name = '$($target -replace "'","''")'" -ErrorAction SilentlyContinue
+if ($null -eq $wmiP) {{
+    throw "Printer '$target' not found — not queued"
+}}
+if ($wmiP.WorkOffline -or $wmiP.PrinterStatus -eq 7 -or $wmiP.ExtendedPrinterStatus -eq 7 -or $wmiP.Status -eq 'Unknown') {{
+    throw "Printer '$target' is Offline/unplugged — not queued"
+}}
+if ($wmiP.PrinterStatus -eq 1 -or ($wmiP.DetectedErrorState -ne 0 -and $wmiP.DetectedErrorState -ne 2)) {{
+    throw "Printer '$target' is in error state (Paper Out/Jam) — not queued"
 }}
 $img = [System.Drawing.Image]::FromFile('{clean_path}')
 for ($i = 0; $i -lt {num_copies}; $i++) {{

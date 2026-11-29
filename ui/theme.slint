@@ -5,6 +5,70 @@ export struct GalleryPhotoItem {
     is_strip: bool,
 }
 
+export struct EventListItem {
+    id: string,
+    name: string,
+    folder_name: string,
+    paper_size: string,
+    orientation: string,
+    template_name: string,
+    template_count: int,
+    session_count: int,
+    created_date: string,
+    archived: bool,
+}
+
+export struct EventTemplateItem {
+    id: string,
+    name: string,
+    paper_size: string,
+    orientation: string,
+    thumbnail: image,
+}
+
+export struct TemplateSlotItem {
+    box_index: int,
+    photo_number: int,
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+}
+
+export struct SnapGuideResult {
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    has_v_guide: bool,
+    v_guide_x: int,
+    has_h_guide: bool,
+    h_guide_y: int,
+    has_v_gap: bool,
+    v_gap_x: int,
+    v_gap_y1: int,
+    v_gap_y2: int,
+    v_gap_px: int,
+    has_h_gap: bool,
+    h_gap_y: int,
+    h_gap_x1: int,
+    h_gap_x2: int,
+    h_gap_px: int,
+    size_snapped: bool,
+}
+
+export struct EventHistoryItem {
+    session_id: string,
+    created_at: string,
+    composite_path: string,
+    raw_pose_1: string,
+    raw_pose_2: string,
+    raw_pose_3: string,
+    share_url: string,
+    printed_copies: int,
+    is_strip: bool,
+}
+
 export global Theme {
     out property <color> background: #0f172a;
     out property <color> surface: #1e293b;

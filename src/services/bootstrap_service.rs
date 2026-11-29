@@ -59,6 +59,39 @@ impl BootstrapService {
         Ok(())
     }
 
+    /// Removes files older than `max_age_days` in `dir` (ignoring `.gitkeep`) to prevent unbounded disk growth.
+    pub fn cleanup_old_files(dir: &Path, max_age_days: u64) -> usize {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(86_400));
+        let now = std::time::SystemTime::now();
+        let mut removed = 0usize;
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if path.file_name().and_then(|n| n.to_str()) == Some(".gitkeep") {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = now.duration_since(modified) {
+                        if age > max_age && fs::remove_file(&path).is_ok() {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if removed > 0 {
+            info!("Cleaned up {} old file(s) from {:?}", removed, dir);
+        }
+        removed
+    }
+
     fn generate_default_4r_overlay(path: &Path) -> anyhow::Result<()> {
         let width = 1800u32;
         let height = 1200u32;

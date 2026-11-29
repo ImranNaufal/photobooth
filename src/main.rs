@@ -8,8 +8,11 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 
-use controllers::{AdminController, BoothController, PrintController};
-use models::{AppConfig, SessionModel, TemplateConfig, CONFIG_FILE_PATH, DEFAULT_DB_PATH};
+use controllers::{AdminController, BoothController, EventController, PrintController};
+use models::{
+    AppConfig, EventConfig, SessionModel, TemplateConfig, CONFIG_FILE_PATH, DEFAULT_DB_PATH,
+    EVENTS_FILE_PATH,
+};
 use services::{
     BootstrapService, CameraProvider, Canon700dCamera, DnpRx1hsPrinter, LaptopWebcamCamera,
     MockPrinter, PrinterProvider, WebService,
@@ -44,18 +47,23 @@ fn main() -> anyhow::Result<()> {
 
     // 3. Bootstrap directories and sample assets
     BootstrapService::ensure_directories_and_assets()?;
-    tokio::task::spawn_blocking(|| {
-        BootstrapService::cleanup_old_files(std::path::Path::new("output/raw"), 7);
-    });
 
     // 4. Load Models & Persistence
-    let config = AppConfig::load_or_default(CONFIG_FILE_PATH);
-    let session_model = SessionModel::open(DEFAULT_DB_PATH)?;
+    let mut config = AppConfig::load_or_default(CONFIG_FILE_PATH);
+    let session_model = Arc::new(SessionModel::open(DEFAULT_DB_PATH)?);
     let templates = TemplateConfig::load_from_file("assets/templates/templates.json")
         .unwrap_or_else(|_| TemplateConfig::default_templates());
+    let events = EventConfig::load_all(EVENTS_FILE_PATH);
+    if config.active_event_id.is_empty() || !events.iter().any(|e| e.id == config.active_event_id) {
+        if let Some(first) = events.first() {
+            config.active_event_id = first.id.clone();
+            config.active_template_id = first.active_template_id.clone();
+            let _ = config.save();
+        }
+    }
 
     // 5. Initialize Embedded Local Web Server (Port 8080) for Real Guest Mobile Downloads
-    let web_service = Arc::new(WebService::new(8080));
+    let web_service = Arc::new(WebService::new(8080, session_model.clone()));
     web_service.clone().start_background_server();
 
     // 6. Initialize Hardware / Mock / Laptop Webcam Providers
@@ -69,6 +77,11 @@ fn main() -> anyhow::Result<()> {
 
     let printer_provider: Box<dyn PrinterProvider> = if config.hardware_mode {
         info!("Hardware Mode Active: Initializing DNP DS-RX1HS Printer Provider");
+        let p_primary = config.printer_name.clone();
+        let p_strip = config.printer_strip_preset_name.clone();
+        std::thread::spawn(move || {
+            DnpRx1hsPrinter::purge_stale_jobs(&p_primary, &p_strip);
+        });
         Box::new(DnpRx1hsPrinter::new(
             config.printer_name.clone(),
             config.printer_strip_preset_name.clone(),
@@ -80,10 +93,11 @@ fn main() -> anyhow::Result<()> {
 
     // Shared thread-safe state wrappers
     let shared_config = Arc::new(RwLock::new(config.clone()));
-    let shared_session_model = Arc::new(session_model);
+    let shared_session_model = session_model;
     let shared_camera = Arc::new(RwLock::new(camera_provider));
     let shared_printer = Arc::new(RwLock::new(printer_provider));
     let shared_templates = Arc::new(RwLock::new(templates));
+    let shared_events = Arc::new(RwLock::new(events));
 
     // 7. Initialize Slint Window
     let window = AppWindow::new()?;
@@ -98,7 +112,7 @@ fn main() -> anyhow::Result<()> {
     window.set_auto_print_enabled(false);
     window.set_auto_return_seconds(0);
     window.set_app_version(format!("v{}", models::APP_VERSION).into());
-    window.set_current_state(AppState::Idle);
+    window.set_current_state(AppState::EventHub);
 
     // 8. Instantiate Controllers
     let print_controller = Arc::new(PrintController::new(
@@ -114,6 +128,7 @@ fn main() -> anyhow::Result<()> {
         shared_camera.clone(),
         print_controller.clone(),
         shared_templates.clone(),
+        shared_events.clone(),
         web_service.clone(),
     ));
 
@@ -122,13 +137,33 @@ fn main() -> anyhow::Result<()> {
         shared_config.clone(),
         shared_camera.clone(),
         shared_printer.clone(),
+        shared_templates.clone(),
+        shared_events.clone(),
     ));
+
+    let event_controller = Arc::new(EventController::new(
+        weak_window.clone(),
+        shared_config.clone(),
+        shared_events.clone(),
+        shared_templates.clone(),
+        shared_session_model.clone(),
+        shared_camera.clone(),
+        shared_printer.clone(),
+        web_service.clone(),
+    ));
+    event_controller.refresh_event_hub();
 
     // 9. Wire Slint Callbacks to Controllers
     {
         let bc = booth_controller.clone();
         window.on_start_session(move || {
             bc.handle_start_session();
+        });
+    }
+    {
+        let bc = booth_controller.clone();
+        window.on_cancel_session(move || {
+            bc.handle_cancel_session();
         });
     }
 
@@ -183,20 +218,6 @@ fn main() -> anyhow::Result<()> {
 
     {
         let ac = admin_controller.clone();
-        window.on_refresh_gallery(move || {
-            ac.handle_load_gallery();
-        });
-    }
-
-    {
-        let ac = admin_controller.clone();
-        window.on_print_gallery_item(move |path, is_strip| {
-            ac.handle_print_gallery_item(path.to_string(), is_strip);
-        });
-    }
-
-    {
-        let ac = admin_controller.clone();
         window.on_test_camera(move || {
             ac.handle_test_camera();
         });
@@ -220,6 +241,179 @@ fn main() -> anyhow::Result<()> {
         let ac = admin_controller.clone();
         window.on_apply_update(move || {
             ac.handle_apply_update();
+        });
+    }
+
+    // Event Hub & Template Editor Callbacks
+    {
+        let ec = event_controller.clone();
+        window.on_create_event(move |name, paper, orient| {
+            ec.handle_create_event(name.to_string(), paper.to_string(), orient.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_select_event(move |id| {
+            ec.handle_select_event(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_launch_event(move |id| {
+            ec.handle_launch_event(id.to_string(), false);
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_force_launch_event(move |id| {
+            ec.handle_launch_event(id.to_string(), true);
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_toggle_archive_event(move |id| {
+            ec.handle_toggle_archive_event(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_delete_event(move |id| {
+            ec.handle_delete_event(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_filter_events(move |query, show_archived, page| {
+            ec.handle_filter_events(query.to_string(), show_archived, page);
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_return_to_event_hub(move || {
+            ec.handle_return_to_event_hub();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_set_paper_and_orientation(move |paper, orient| {
+            ac.handle_set_paper_and_orientation(paper.to_string(), orient.to_string());
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_open_template_editor(move || {
+            ac.refresh_template_editor(0);
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_import_template_png(move || {
+            ac.handle_import_template_png();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_set_box_photo(move |box_idx, photo_num| {
+            ac.handle_set_box_photo(box_idx, photo_num);
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_update_box_rect(move |box_idx, x, y, w, h| {
+            ac.handle_update_box_rect(box_idx, x, y, w, h);
+        });
+    }
+    {
+        let w_weak = window.as_weak();
+        window.on_preview_drag_box(
+            move |box_idx, raw_x, raw_y, raw_w, raw_h, is_resize, snap_enabled| {
+                if let Some(w) = w_weak.upgrade() {
+                    use slint::Model;
+                    let cw = w.get_template_canvas_width().max(1);
+                    let ch = w.get_template_canvas_height().max(1);
+                    let model = w.get_template_slots();
+                    let slots: Vec<TemplateSlotItem> = model.iter().collect();
+                    return AdminController::compute_snap_preview(
+                        &slots,
+                        cw,
+                        ch,
+                        box_idx,
+                        raw_x,
+                        raw_y,
+                        raw_w,
+                        raw_h,
+                        is_resize,
+                        snap_enabled,
+                    );
+                }
+                SnapGuideResult::default()
+            },
+        );
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_duplicate_box_set(move || {
+            ac.handle_duplicate_box_set();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_sync_boxes_from_first(move || {
+            ac.handle_sync_boxes_from_first();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_reset_template_preset(move || {
+            ac.handle_reset_template_preset();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_create_event_template(move || {
+            ac.handle_create_event_template();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_select_event_template(move |id| {
+            ac.handle_select_event_template(id.to_string());
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_delete_event_template(move |id| {
+            ac.handle_delete_event_template(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_load_event_history(move |id| {
+            ec.handle_load_event_history(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_select_history_session(move |comp, url| {
+            ec.handle_select_history_session(comp.to_string(), url.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_open_event_folder(move |id| {
+            ec.handle_open_event_folder(id.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_open_file_in_viewer(move |p| {
+            ec.handle_open_file_in_viewer(p.to_string());
+        });
+    }
+    {
+        let ec = event_controller.clone();
+        window.on_reprint_history_item(move |p, is_strip| {
+            ec.handle_reprint_history_item(p.to_string(), is_strip);
         });
     }
 

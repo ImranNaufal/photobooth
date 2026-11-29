@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 pub trait CameraProvider: Send + Sync {
@@ -181,12 +181,14 @@ pub struct Canon700dCamera {
 impl Canon700dCamera {
     pub fn new(base_url: String) -> Self {
         let client = reqwest::blocking::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_millis(600))
             .build()
             .unwrap_or_default();
 
         let capture_client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(24))
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
             .build()
             .unwrap_or_default();
 
@@ -201,6 +203,23 @@ impl Canon700dCamera {
         cam
     }
 
+    fn local_bridge_socket_and_port(base_url: &str) -> Option<(std::net::SocketAddr, u16)> {
+        let trimmed = base_url.trim();
+        let stripped = trimmed
+            .strip_prefix("http://")
+            .or_else(|| trimmed.strip_prefix("https://"))
+            .unwrap_or(trimmed);
+        let authority = stripped.split('/').next().unwrap_or("");
+        let (host, port_str) = authority.split_once(':')?;
+        let port: u16 = port_str.parse().ok()?;
+        let ip = match host {
+            "127.0.0.1" | "localhost" => "127.0.0.1",
+            _ => return None,
+        };
+        let addr: std::net::SocketAddr = format!("{}:{}", ip, port).parse().ok()?;
+        Some((addr, port))
+    }
+
     fn find_bridge_exe() -> Option<PathBuf> {
         let candidates = [
             PathBuf::from("CanonBridge.exe"),
@@ -210,8 +229,9 @@ impl Canon700dCamera {
     }
 
     fn ensure_bridge_running(&self) {
+        let local_target = Self::local_bridge_socket_and_port(&self.base_url);
         // Fast TCP probe prevents spawning a duplicate bridge when an HTTP call is busy
-        if let Ok(addr) = "127.0.0.1:5513".parse() {
+        if let Some((addr, _)) = local_target {
             if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
                 return;
             }
@@ -220,6 +240,10 @@ impl Canon700dCamera {
         if self.client.get(&status_url).send().is_ok() {
             return;
         }
+
+        let Some((_, port)) = local_target else {
+            return;
+        };
 
         let mut guard = match self.bridge_spawn_lock.lock() {
             Ok(g) => g,
@@ -236,9 +260,10 @@ impl Canon700dCamera {
 
         if let Some(bridge_exe) = Self::find_bridge_exe() {
             let pid_str = std::process::id().to_string();
+            let port_str = port.to_string();
             info!("Starting headless CanonBridge EDSDK sidecar: {:?}", bridge_exe);
             let mut cmd = std::process::Command::new(&bridge_exe);
-            cmd.args(["--port", "5513", "--parent-pid", &pid_str]);
+            cmd.args(["--port", &port_str, "--parent-pid", &pid_str]);
             cmd.stdin(std::process::Stdio::null());
             cmd.stdout(std::process::Stdio::null());
             cmd.stderr(std::process::Stdio::null());
@@ -289,6 +314,7 @@ impl CameraProvider for Canon700dCamera {
     }
 
     fn is_healthy(&self) -> bool {
+        self.ensure_bridge_running();
         let status_url = format!("{}/status", self.base_url.trim_end_matches('/'));
         if let Ok(resp) = self.client.get(&status_url).send() {
             if let Ok(text) = resp.text() {
@@ -297,22 +323,10 @@ impl CameraProvider for Canon700dCamera {
                 }
             }
         }
-
-        let possible_cli = [
-            Path::new(r"C:\Program Files (x86)\digiCamControl\CameraControlCmd.exe"),
-            Path::new(r"C:\Program Files\digiCamControl\CameraControlCmd.exe"),
-            Path::new(r"CameraControlCmd.exe"),
-        ];
-        if possible_cli.iter().any(|p| p.exists()) {
-            return true;
-        }
-
         false
     }
 
     fn capture_photo(&self, dest_path: &Path, shot_index: u8) -> anyhow::Result<PathBuf> {
-        let capture_start = SystemTime::now();
-
         // Resolve absolute destination path to guarantee it writes to the intended folder
         let abs_dest = if dest_path.is_absolute() {
             dest_path.to_path_buf()
@@ -329,16 +343,16 @@ impl CameraProvider for Canon700dCamera {
         let clean_dest = abs_dest.to_string_lossy().replace('/', "\\");
         let _ = fs::remove_file(&abs_dest);
 
-        // 1. Primary: Unified CanonBridge EDSDK capture (same session as Live View, <1s, zero USB lock!)
+        // Primary & fail-fast: Unified CanonBridge EDSDK capture (same session as Live View, ~1-2.5s, zero USB lock!)
         self.ensure_bridge_running();
         let bridge_capture_url = format!("{}/capture", self.base_url.trim_end_matches('/'));
-        if let Ok(resp) = self
+        match self
             .capture_client
             .get(&bridge_capture_url)
             .query(&[("dest", clean_dest.as_str())])
             .send()
         {
-            if resp.status().is_success() && abs_dest.exists() {
+            Ok(resp) if resp.status().is_success() && abs_dest.exists() => {
                 let size = abs_dest.metadata().map(|m| m.len()).unwrap_or(0);
                 if size > 10_000 {
                     info!(
@@ -347,150 +361,19 @@ impl CameraProvider for Canon700dCamera {
                     );
                     return Ok(abs_dest);
                 }
-            } else {
+                anyhow::bail!("Camera saved empty photo ({} bytes) for pose #{}", size, shot_index);
+            }
+            Ok(resp) => {
                 let status = resp.status();
                 let body = resp.text().unwrap_or_default();
                 warn!("CanonBridge /capture returned {}: {}", status, body);
+                anyhow::bail!("Camera capture failed ({}): {}", status, body);
+            }
+            Err(e) => {
+                warn!("CanonBridge /capture request error for pose #{}: {:?}", shot_index, e);
+                anyhow::bail!("Camera capture timed out or disconnected: {}", e);
             }
         }
-
-        // 2. Fallback: Direct Headless CLI Shutter (CameraControlCmd.exe) only if bridge isn't available
-        let possible_cli = [
-            PathBuf::from(r"C:\Program Files (x86)\digiCamControl\CameraControlCmd.exe"),
-            PathBuf::from(r"C:\Program Files\digiCamControl\CameraControlCmd.exe"),
-            PathBuf::from(r"CameraControlCmd.exe"),
-        ];
-
-        for cli in &possible_cli {
-            if cli.exists() {
-                // Ensure no leftover or zombie CameraControlCmd processes hold the Canon USB device
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/F", "/IM", "CameraControlCmd.exe"])
-                        .creation_flags(0x08000000)
-                        .status();
-                }
-
-                // Digicamcontrol requires strict Windows backslashes without mixed forward slashes
-                info!("Triggering Direct Canon Shutter via CLI fallback: {:?} to {:?}", cli, clean_dest);
-
-                // Remove previous file so we only accept fresh capture
-                let _ = fs::remove_file(&abs_dest);
-
-                let mut cmd = std::process::Command::new(cli);
-                cmd.args(["/filename", &clean_dest, "/capture"]);
-                cmd.stdin(std::process::Stdio::null());
-
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                }
-
-                if let Ok(mut child) = cmd.spawn() {
-                    let wait_start = Instant::now();
-                    while wait_start.elapsed() < Duration::from_secs(20) {
-                        if let Ok(Some(status)) = child.try_wait() {
-                            info!("CameraControlCmd finished: {:?}", status);
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    let _ = child.kill();
-                }
-
-                if abs_dest.exists() {
-                    let size = abs_dest.metadata().map(|m| m.len()).unwrap_or(0);
-                    if size > 10_000 {
-                        info!(
-                            "Direct Canon CLI captured high-res DSLR photo ({} bytes) for pose #{} to {:?}",
-                            size, shot_index, abs_dest
-                        );
-                        return Ok(abs_dest);
-                    }
-                }
-            }
-        }
-
-        // 2. Fallback: HTTP Web Server Mode
-        info!(
-            "Sending capture command to digiCamControl web server: {}",
-            self.base_url
-        );
-        let capture_url = format!("{}/?SLC=Capture", self.base_url.trim_end_matches('/'));
-
-        let resp = self.client.get(&capture_url).send();
-        if let Err(e) = resp {
-            warn!(
-                "Capture request failed or timed out: {:?}. Checking download folder.",
-                e
-            );
-        }
-
-        // Wait up to 5 seconds for digiCamControl to save image or query lastcaptured
-        let last_url = format!("{}/lastcaptured", self.base_url.trim_end_matches('/'));
-        let start = Instant::now();
-
-        while start.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(400));
-
-            if let Ok(resp) = self.client.get(&last_url).send() {
-                if resp.status().is_success() {
-                    if let Ok(bytes) = resp.bytes() {
-                        if !bytes.is_empty() {
-                            fs::write(&abs_dest, &bytes)?;
-                            info!("Successfully saved captured photo to {:?}", abs_dest);
-                            return Ok(abs_dest);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Fallback: Check standard digiCamControl session directory if present
-        let dcc_session_dir = Path::new(r"C:\Users\Public\Pictures\digiCamControl\Session1");
-        if dcc_session_dir.exists() {
-            if let Ok(entries) = fs::read_dir(dcc_session_dir) {
-                let mut latest_file: Option<(PathBuf, SystemTime)> = None;
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.extension()
-                        .map_or(false, |ext| ext.eq_ignore_ascii_case("jpg"))
-                    {
-                        if let Ok(metadata) = p.metadata() {
-                            if let Ok(modified) = metadata.modified() {
-                                // Guard against stale photo: must be created/modified after capture command
-                                if modified
-                                    >= capture_start
-                                        .checked_sub(Duration::from_secs(1))
-                                        .unwrap_or(capture_start)
-                                {
-                                    if latest_file.as_ref().map_or(true, |(_, m)| modified > *m) {
-                                        latest_file = Some((p, modified));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Some((src, _)) = latest_file {
-                    fs::copy(&src, &abs_dest)?;
-                    info!(
-                        "Copied photo from digiCamControl session to {:?}",
-                        abs_dest
-                    );
-                    return Ok(abs_dest);
-                }
-            }
-        }
-
-        // If hardware is not reachable, fallback to Mock image generation to prevent crash
-        warn!("Canon 700D hardware capture timed out. Falling back to synthetic capture for pose #{}.", shot_index);
-        let mock = MockCamera::new();
-        mock.capture_photo(&abs_dest, shot_index)
     }
 }
 

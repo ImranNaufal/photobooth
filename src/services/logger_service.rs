@@ -116,7 +116,7 @@ impl LoggerService {
 
         let url = webhook_url.to_string();
         let payload = serde_json::json!({
-            "content": format!("🚨 **PHOTOBOOTH ALERT** 🚨\n```\n{}\n```", alert_text)
+            "content": format!("🚨 **POKETBOOTH ALERT** 🚨\n```\n{}\n```", alert_text)
         });
 
         tokio::spawn(async move {

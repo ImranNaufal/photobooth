@@ -27,6 +27,10 @@ pub struct AppConfig {
     pub alert_webhook_url: String,
     #[serde(default = "default_true")]
     pub allow_guest_layout_choice: bool,
+    #[serde(default)]
+    pub active_event_id: String,
+    #[serde(skip)]
+    pub config_path: Option<std::path::PathBuf>,
 }
 
 fn default_app_version() -> String {
@@ -58,6 +62,8 @@ impl Default for AppConfig {
             auto_check_update: true,
             alert_webhook_url: String::new(),
             allow_guest_layout_choice: true,
+            active_event_id: String::new(),
+            config_path: None,
         }
     }
 }
@@ -103,6 +109,9 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        self.save_to(CONFIG_FILE_PATH)
+        match &self.config_path {
+            Some(path) => self.save_to(path),
+            None => self.save_to(CONFIG_FILE_PATH),
+        }
     }
 }

@@ -1,4 +1,6 @@
 import { Theme } from "../theme.slint";
+import { KioskChipButton } from "../components/kiosk_chip_button.slint";
+import { CameraIcon, CheckCircleIcon } from "../components/icons.slint";
 
 export component CaptureView {
     width: 100%;
@@ -10,6 +12,8 @@ export component CaptureView {
     in property <int> total_shots: 3;
     in property <float> active_slot_aspect: 1.5;
     in property <string> status_message: "";
+
+    callback cancel_session();
 
     Rectangle {
         width: 100%;
@@ -40,8 +44,14 @@ export component CaptureView {
                     HorizontalLayout {
                         alignment: center;
                         spacing: 8px;
+                        CameraIcon {
+                            y: 16px;
+                            width: 16px;
+                            height: 16px;
+                            icon_color: #818cf8;
+                        }
                         Text {
-                            text: "📷 POSE";
+                            text: "POSE";
                             color: #818cf8;
                             font-size: 15px;
                             font-weight: 800;
@@ -67,7 +77,7 @@ export component CaptureView {
                     border-color: Theme.primary;
 
                     Text {
-                        text: root.countdown_value > 0 ? "✨ GET READY & SMILE! ✨" : (root.status_message != "" ? root.status_message : "📸 HOLD STILL — SNAPPING...");
+                        text: root.countdown_value > 0 ? "GET READY & SMILE!" : (root.status_message != "" ? root.status_message : "HOLD STILL - SNAPPING...");
                         color: Theme.text_primary;
                         font-size: 15px;
                         font-weight: 800;
@@ -77,32 +87,22 @@ export component CaptureView {
                     }
                 }
 
-                // Tip pill
-                Rectangle {
-                    width: 210px;
-                    height: 48px;
-                    border-radius: Theme.radius_pill;
-                    background: Theme.surface;
-                    border-width: 1px;
-                    border-color: Theme.border;
-
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Text {
-                            text: "💡 TIP:";
-                            color: #a5b4fc;
-                            font-size: 12px;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "Stay In Frame";
-                            color: Theme.text_secondary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                // Instant Cancel button so guest/operator is never trapped during capture
+                KioskChipButton {
+                    width: 150px;
+                    height: 46px;
+                    radius: Theme.radius_pill;
+                    text: "Cancel";
+                    font_size: 14px;
+                    font_weight: 800;
+                    bg: rgba(239, 68, 68, 0.16);
+                    hover_bg: rgba(239, 68, 68, 0.28);
+                    pressed_bg: rgba(239, 68, 68, 0.44);
+                    border_col: Theme.error;
+                    hover_border_col: #f87171;
+                    text_col: #fca5a5;
+                    clicked => {
+                        root.cancel_session();
                     }
                 }
             }
@@ -122,52 +122,52 @@ export component CaptureView {
                     ? (root.live_view_image.width / root.live_view_image.height)
                     : 1.5;
                 property <float> box_ratio: self.height > 0px ? (self.width / self.height) : 1.5;
-                property <length> rendered_w: self.box_ratio > self.img_ratio ? self.height * self.img_ratio : self.width;
-                property <length> rendered_h: self.box_ratio > self.img_ratio ? self.height : self.width / self.img_ratio;
-                property <length> rendered_x: (self.width - self.rendered_w) / 2;
-                property <length> rendered_y: (self.height - self.rendered_h) / 2;
+                property <length> rendered_w: self.box_ratio > self.img_ratio ? self.width : self.height * self.img_ratio;
+                property <length> rendered_h: self.box_ratio > self.img_ratio ? self.width / self.img_ratio : self.height;
                 property <float> target_ratio: root.active_slot_aspect > 0.2 ? root.active_slot_aspect : 1.5;
-                property <length> crop_w: self.img_ratio > self.target_ratio ? self.rendered_h * self.target_ratio : self.rendered_w;
-                property <length> crop_h: self.img_ratio > self.target_ratio ? self.rendered_h : self.rendered_w / self.target_ratio;
+                property <length> raw_crop_w: self.img_ratio > self.target_ratio ? self.rendered_h * self.target_ratio : self.rendered_w;
+                property <length> raw_crop_h: self.img_ratio > self.target_ratio ? self.rendered_h : self.rendered_w / self.target_ratio;
+                property <length> crop_w: min(self.width, self.raw_crop_w);
+                property <length> crop_h: min(self.height, self.raw_crop_h);
                 property <length> crop_x: (self.width - self.crop_w) / 2;
                 property <length> crop_y: (self.height - self.crop_h) / 2;
 
-                // Live Camera Image (mirrored)
+                // Live Camera Image (mirrored, edge-to-edge cover — zero black bars)
                 Image {
                     width: 100%;
                     height: 100%;
                     source: root.live_view_image;
-                    image-fit: contain;
+                    image-fit: cover;
                 }
 
                 // Subtle outer shade masks matching CompositorService center-crop
                 Rectangle {
-                    x: viewfinder.rendered_x;
-                    y: viewfinder.rendered_y;
-                    width: viewfinder.rendered_w;
-                    height: max(0px, viewfinder.crop_y - viewfinder.rendered_y);
-                    background: rgba(2, 6, 23, 0.58);
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: max(0px, viewfinder.crop_y);
+                    background: rgba(2, 6, 23, 0.52);
                 }
                 Rectangle {
-                    x: viewfinder.rendered_x;
+                    x: 0px;
                     y: viewfinder.crop_y + viewfinder.crop_h;
-                    width: viewfinder.rendered_w;
-                    height: max(0px, (viewfinder.rendered_y + viewfinder.rendered_h) - (viewfinder.crop_y + viewfinder.crop_h));
-                    background: rgba(2, 6, 23, 0.58);
+                    width: parent.width;
+                    height: max(0px, parent.height - (viewfinder.crop_y + viewfinder.crop_h));
+                    background: rgba(2, 6, 23, 0.52);
                 }
                 Rectangle {
-                    x: viewfinder.rendered_x;
+                    x: 0px;
                     y: viewfinder.crop_y;
-                    width: max(0px, viewfinder.crop_x - viewfinder.rendered_x);
+                    width: max(0px, viewfinder.crop_x);
                     height: viewfinder.crop_h;
-                    background: rgba(2, 6, 23, 0.58);
+                    background: rgba(2, 6, 23, 0.52);
                 }
                 Rectangle {
                     x: viewfinder.crop_x + viewfinder.crop_w;
                     y: viewfinder.crop_y;
-                    width: max(0px, (viewfinder.rendered_x + viewfinder.rendered_w) - (viewfinder.crop_x + viewfinder.crop_w));
+                    width: max(0px, parent.width - (viewfinder.crop_x + viewfinder.crop_w));
                     height: viewfinder.crop_h;
-                    background: rgba(2, 6, 23, 0.58);
+                    background: rgba(2, 6, 23, 0.52);
                 }
 
                 // Dynamic Active-Slot Framing Guide Box
@@ -194,10 +194,10 @@ export component CaptureView {
 
                         Text {
                             text: root.active_slot_aspect < 0.95
-                                ? "📸 ALIGN FACE — PORTRAIT FRAME"
+                                ? "ALIGN FACE - PORTRAIT FRAME"
                                 : (root.active_slot_aspect <= 1.15
-                                    ? "📸 ALIGN FACE — SQUARE FRAME"
-                                    : "📸 ALIGN FACE — WIDE FRAME");
+                                    ? "ALIGN FACE - SQUARE FRAME"
+                                    : "ALIGN FACE - WIDE FRAME");
                             color: #c7d2fe;
                             font-size: 11px;
                             font-weight: 800;
@@ -309,13 +309,18 @@ export component CaptureView {
                     border-width: 1.5px;
                     border-color: root.current_shot > 1 ? #10b981 : (root.current_shot == 1 ? #6366f1 : #334155);
 
-                    Text {
-                        text: root.current_shot > 1 ? "✅ Pose 1 Done" : (root.current_shot == 1 ? "📸 Pose 1 (Active)" : "⏳ Pose 1");
-                        color: root.current_shot >= 1 ? #ffffff : #64748b;
-                        font-size: 13px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        if root.current_shot > 1 : CheckCircleIcon { y: 12px; width: 15px; height: 15px; icon_color: #34d399; }
+                        if root.current_shot == 1 : CameraIcon { y: 12px; width: 15px; height: 15px; icon_color: #a5b4fc; }
+                        Text {
+                            text: root.current_shot > 1 ? "Pose 1 Done" : (root.current_shot == 1 ? "Pose 1 (Active)" : "Pose 1");
+                            color: root.current_shot >= 1 ? #ffffff : #64748b;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
@@ -328,13 +333,18 @@ export component CaptureView {
                     border-width: 1.5px;
                     border-color: root.current_shot > 2 ? #10b981 : (root.current_shot == 2 ? #6366f1 : #334155);
 
-                    Text {
-                        text: root.current_shot > 2 ? "✅ Pose 2 Done" : (root.current_shot == 2 ? "📸 Pose 2 (Active)" : "⏳ Pose 2");
-                        color: root.current_shot >= 2 ? #ffffff : #64748b;
-                        font-size: 13px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        if root.current_shot > 2 : CheckCircleIcon { y: 12px; width: 15px; height: 15px; icon_color: #34d399; }
+                        if root.current_shot == 2 : CameraIcon { y: 12px; width: 15px; height: 15px; icon_color: #a5b4fc; }
+                        Text {
+                            text: root.current_shot > 2 ? "Pose 2 Done" : (root.current_shot == 2 ? "Pose 2 (Active)" : "Pose 2");
+                            color: root.current_shot >= 2 ? #ffffff : #64748b;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
@@ -347,13 +357,18 @@ export component CaptureView {
                     border-width: 1.5px;
                     border-color: root.current_shot > 3 ? #10b981 : (root.current_shot == 3 ? #6366f1 : #334155);
 
-                    Text {
-                        text: root.current_shot > 3 ? "✅ Pose 3 Done" : (root.current_shot == 3 ? "📸 Pose 3 (Active)" : "⏳ Pose 3");
-                        color: root.current_shot >= 3 ? #ffffff : #64748b;
-                        font-size: 13px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        if root.current_shot > 3 : CheckCircleIcon { y: 12px; width: 15px; height: 15px; icon_color: #34d399; }
+                        if root.current_shot == 3 : CameraIcon { y: 12px; width: 15px; height: 15px; icon_color: #a5b4fc; }
+                        Text {
+                            text: root.current_shot > 3 ? "Pose 3 Done" : (root.current_shot == 3 ? "Pose 3 (Active)" : "Pose 3");
+                            color: root.current_shot >= 3 ? #ffffff : #64748b;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }

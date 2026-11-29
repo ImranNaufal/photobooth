@@ -1,0 +1,1158 @@
+import { Theme, EventListItem, EventHistoryItem } from "../theme.slint";
+import { AnimatedButton } from "../components/animated_button.slint";
+import { KioskChipButton } from "../components/kiosk_chip_button.slint";
+
+export component EventHubView {
+    in property <[EventListItem]> event_list: [];
+    in property <string> selected_event_id: "";
+    in property <string> active_event_name: "";
+    in property <string> active_event_folder: "";
+    in property <string> active_paper_size: "4R";
+    in property <string> active_orientation: "Landscape";
+    in property <int> active_template_count: 2;
+    in property <bool> active_event_archived: false;
+    in property <string> status_message: "";
+    in property <string> app_version: "v0.2.10";
+    in property <int> event_page: 0;
+    in property <int> event_total_pages: 1;
+    in property <int> event_total_filtered: 0;
+    in-out property <bool> hw_warning_visible: false;
+    in property <bool> hw_camera_ok: true;
+    in property <string> hw_camera_text: "";
+    in property <bool> hw_printer_ok: true;
+    in property <string> hw_printer_text: "";
+    in property <bool> is_printing_busy: false;
+    in property <bool> is_launching_booth: false;
+
+    // Event History properties
+    in property <[EventHistoryItem]> event_history_items: [];
+    in-out property <int> selected_history_index: -1;
+    in property <image> history_preview_image;
+    in property <image> history_qr_image;
+
+    property <bool> show_history: false;
+    in-out property <bool> show_archived_tab: false;
+    property <bool> confirm_delete: false;
+    in-out property <bool> show_name_error: false;
+    in-out property <string> new_event_name: "";
+    in-out property <string> search_query: "";
+
+    callback create_event(string, string, string);
+    callback select_event(string);
+    callback launch_event(string);
+    callback force_launch_event(string);
+    callback toggle_archive_event(string);
+    callback delete_event(string);
+    callback filter_events(string, bool, int);
+    callback open_template_for_event();
+    callback open_admin();
+    callback load_event_history(string);
+    callback select_history_session(string, string);
+    callback open_event_folder(string);
+    callback open_file_in_viewer(string);
+    callback reprint_history_item(string, bool);
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.background;
+
+        Rectangle {
+            x: root.width * 0.12;
+            y: root.height * 0.15;
+            width: 340px;
+            height: 340px;
+            border-radius: 170px;
+            background: #6366f1;
+            opacity: 0.10;
+        }
+
+        VerticalLayout {
+            padding: 28px;
+            spacing: 20px;
+
+            // Header with clean Settings button at top-right
+            HorizontalLayout {
+                height: 50px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: root.show_history ? ("Poketbooth — History — " + root.active_event_name) : "Poketbooth — Event Hub";
+                        color: Theme.text_primary;
+                        font-size: 26px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius_pill;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: root.app_version;
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    if root.show_history : KioskChipButton {
+                        width: 104px;
+                        height: 40px;
+                        radius: Theme.radius_pill;
+                        text: "< Back";
+                        font_size: 13px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.show_history = false; }
+                    }
+
+                    // Clean Settings button (crisp text, no broken glyph)
+                    KioskChipButton {
+                        width: 104px;
+                        height: 40px;
+                        radius: Theme.radius_pill;
+                        text: "Settings";
+                        font_size: 13px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        clicked => { root.open_admin(); }
+                    }
+                }
+            }
+
+            if root.status_message != "" : Rectangle {
+                height: 36px;
+                border-radius: Theme.radius_sm;
+                background: rgba(16, 185, 129, 0.16);
+                border-width: 1px;
+                border-color: Theme.success;
+                clip: true;
+                Text {
+                    width: parent.width - 24px;
+                    x: 12px;
+                    text: root.status_message;
+                    color: #34d399;
+                    font-size: 13px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Main Event Workspace
+            if !root.show_history : HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 24px;
+
+                // Left: Saved Events List (Search + Active/Archived Filter + Top-Aligned + Pagination)
+                Rectangle {
+                    horizontal-stretch: 5;
+                    border-radius: Theme.radius_lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 14px;
+
+                        // Header Row: Title + Active/Archived tabs
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: space-between;
+                            Text {
+                                text: "SAVED EVENTS (" + root.event_total_filtered + ")";
+                                color: #818cf8;
+                                font-size: 13px;
+                                font-weight: 800;
+                                letter-spacing: 1px;
+                                vertical-alignment: center;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                KioskChipButton {
+                                    width: 78px;
+                                    height: 30px;
+                                    radius: Theme.radius_sm;
+                                    text: "Active";
+                                    font_size: 12px;
+                                    font_weight: 700;
+                                    bg: !root.show_archived_tab ? Theme.primary : #0f172a;
+                                    hover_bg: !root.show_archived_tab ? #4f46e5 : #1e293b;
+                                    pressed_bg: !root.show_archived_tab ? #4338ca : #334155;
+                                    border_col: !root.show_archived_tab ? Theme.primary : Theme.border;
+                                    hover_border_col: #818cf8;
+                                    clicked => {
+                                        root.show_archived_tab = false;
+                                        root.confirm_delete = false;
+                                        root.filter_events(root.search_query, false, 0);
+                                    }
+                                }
+                                KioskChipButton {
+                                    width: 88px;
+                                    height: 30px;
+                                    radius: Theme.radius_sm;
+                                    text: "Archived";
+                                    font_size: 12px;
+                                    font_weight: 700;
+                                    bg: root.show_archived_tab ? #f59e0b : #0f172a;
+                                    hover_bg: root.show_archived_tab ? #d97706 : #1e293b;
+                                    pressed_bg: root.show_archived_tab ? #b45309 : #334155;
+                                    border_col: root.show_archived_tab ? #f59e0b : Theme.border;
+                                    hover_border_col: #fbbf24;
+                                    clicked => {
+                                        root.show_archived_tab = true;
+                                        root.confirm_delete = false;
+                                        root.filter_events(root.search_query, true, 0);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search Bar
+                        Rectangle {
+                            height: 40px;
+                            border-radius: Theme.radius_sm;
+                            background: #0f172a;
+                            border-width: 1px;
+                            border-color: root.search_query != "" ? Theme.primary : Theme.border;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 8px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    if root.search_query == "" : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "Search event name or folder...";
+                                        color: Theme.text_muted;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    TextInput {
+                                        width: 100%;
+                                        height: 100%;
+                                        text <=> root.search_query;
+                                        color: Theme.text_primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        edited => {
+                                            root.filter_events(root.search_query, root.show_archived_tab, 0);
+                                        }
+                                    }
+                                }
+
+                                if root.search_query != "" : KioskChipButton {
+                                    width: 54px;
+                                    height: 26px;
+                                    y: 7px;
+                                    radius: Theme.radius_sm;
+                                    text: "Clear";
+                                    font_size: 11px;
+                                    font_weight: 700;
+                                    bg: Theme.surface_light;
+                                    hover_bg: #475569;
+                                    pressed_bg: #64748b;
+                                    text_col: Theme.text_secondary;
+                                    clicked => {
+                                        root.search_query = "";
+                                        root.filter_events("", root.show_archived_tab, 0);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Top-aligned Paginated Event Rows (5 per page from Rust — always starts at the top)
+                        VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: start;
+                            spacing: 10px;
+
+                            if root.event_list.length == 0 : Rectangle {
+                                height: 96px;
+                                border-radius: Theme.radius_md;
+                                background: #0f172a;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                Text {
+                                    text: root.search_query != "" ? "No events match your search." : (root.show_archived_tab ? "No archived events." : "No active events yet. Create one on the right.");
+                                    color: Theme.text_muted;
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            for ev in root.event_list : Rectangle {
+                                height: 74px;
+                                border-radius: Theme.radius_md;
+                                opacity: ta_ev.pressed ? 0.88 : 1.0;
+                                background: ta_ev.pressed ? rgba(99, 102, 241, 0.35)
+                                    : (ta_ev.has-hover ? rgba(99, 102, 241, 0.14)
+                                    : (ev.id == root.selected_event_id ? rgba(99, 102, 241, 0.22) : #0f172a));
+                                border-width: (ev.id == root.selected_event_id || ta_ev.pressed) ? 2px : 1px;
+                                border-color: ta_ev.pressed ? #c7d2fe
+                                    : (ta_ev.has-hover ? #818cf8
+                                    : (ev.id == root.selected_event_id ? Theme.primary : Theme.border));
+
+                                animate background { duration: 60ms; }
+                                animate border-color { duration: 60ms; }
+                                animate opacity { duration: 50ms; }
+
+                                ta_ev := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.confirm_delete = false;
+                                        root.select_event(ev.id);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        Text {
+                                            text: ev.name;
+                                            color: Theme.text_primary;
+                                            font-size: 16px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: "output/events/" + ev.folder_name;
+                                            color: Theme.text_muted;
+                                            font-size: 12px;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: center;
+
+                                        Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius_pill;
+                                            background: Theme.surface_light;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                Text {
+                                                    text: ev.template_count == 1 ? "1 template" : (ev.template_count + " templates");
+                                                    color: #c7d2fe;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius_pill;
+                                            background: rgba(16, 185, 129, 0.15);
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                Text {
+                                                    text: ev.session_count == 1 ? "1 shot" : (ev.session_count + " shots");
+                                                    color: #34d399;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Pagination Footer (always visible & cleanly aligned at bottom of left card)
+                        HorizontalLayout {
+                            height: 36px;
+                            alignment: space-between;
+
+                            KioskChipButton {
+                                width: 88px;
+                                height: 34px;
+                                radius: Theme.radius_sm;
+                                text: "< Prev";
+                                font_size: 12px;
+                                font_weight: 700;
+                                enabled: root.event_page > 0;
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border_highlight;
+                                clicked => {
+                                    root.filter_events(root.search_query, root.show_archived_tab, root.event_page - 1);
+                                }
+                            }
+
+                            Text {
+                                text: "Page " + (root.event_page + 1) + " / " + root.event_total_pages;
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            KioskChipButton {
+                                width: 88px;
+                                height: 34px;
+                                radius: Theme.radius_sm;
+                                text: "Next >";
+                                font_size: 12px;
+                                font-weight: 700;
+                                enabled: (root.event_page + 1) < root.event_total_pages;
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border_highlight;
+                                clicked => {
+                                    root.filter_events(root.search_query, root.show_archived_tab, root.event_page + 1);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right: Selected Event Actions + Create New Event (top-aligned, generous min-width so buttons never truncate)
+                VerticalLayout {
+                    horizontal-stretch: 4;
+                    min-width: 460px;
+                    alignment: start;
+                    spacing: 20px;
+
+                    // Active Event Card
+                    Rectangle {
+                        border-radius: Theme.radius_lg;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 12px;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "SELECTED EVENT";
+                                    color: #10b981;
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    letter-spacing: 1px;
+                                    vertical-alignment: center;
+                                }
+                                if root.active_event_archived : Rectangle {
+                                    height: 22px;
+                                    border-radius: Theme.radius_pill;
+                                    background: rgba(245, 158, 11, 0.18);
+                                    border-width: 1px;
+                                    border-color: #f59e0b;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: "ARCHIVED";
+                                            color: #fbbf24;
+                                            font-size: 10px;
+                                            font-weight: 800;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.active_event_name != "" ? root.active_event_name : "Default Event";
+                                color: Theme.text_primary;
+                                font-size: 22px;
+                                font-weight: 800;
+                            }
+
+                            Text {
+                                text: (root.active_template_count == 1 ? "1 template" : (root.active_template_count + " templates")) + "  •  output/events/" + root.active_event_folder;
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            AnimatedButton {
+                                text: "LAUNCH BOOTH (TOUCH TO START)";
+                                busy_text: "CHECKING HARDWARE...";
+                                btn_width: 420px;
+                                btn_height: 54px;
+                                font_size: 15px;
+                                primary: true;
+                                enabled: root.selected_event_id != "" && !root.is_launching_booth;
+                                busy: root.is_launching_booth;
+                                clicked => {
+                                    if (root.selected_event_id != "" && !root.is_launching_booth) {
+                                        root.launch_event(root.selected_event_id);
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                KioskChipButton {
+                                    height: 40px;
+                                    min-width: 130px;
+                                    horizontal-stretch: 1.3;
+                                    radius: Theme.radius_sm;
+                                    text: "Templates (" + root.active_template_count + ")";
+                                    font_size: 13px;
+                                    font_weight: 700;
+                                    enabled: root.selected_event_id != "";
+                                    bg: #0f172a;
+                                    hover_bg: rgba(99, 102, 241, 0.16);
+                                    pressed_bg: rgba(99, 102, 241, 0.30);
+                                    border_col: Theme.primary;
+                                    hover_border_col: #818cf8;
+                                    text_col: #a5b4fc;
+                                    clicked => { root.open_template_for_event(); }
+                                }
+                                KioskChipButton {
+                                    height: 40px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: "History";
+                                    font_size: 13px;
+                                    font_weight: 700;
+                                    enabled: root.selected_event_id != "";
+                                    bg: #0f172a;
+                                    hover_bg: rgba(16, 185, 129, 0.16);
+                                    pressed_bg: rgba(16, 185, 129, 0.30);
+                                    border_col: #10b981;
+                                    hover_border_col: #34d399;
+                                    text_col: #34d399;
+                                    clicked => {
+                                        root.selected_history_index = -1;
+                                        root.show_history = true;
+                                        root.load_event_history(root.selected_event_id);
+                                    }
+                                }
+                                KioskChipButton {
+                                    height: 40px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: "Folder";
+                                    font_size: 13px;
+                                    font_weight: 700;
+                                    enabled: root.selected_event_id != "";
+                                    bg: #0f172a;
+                                    hover_bg: #1e293b;
+                                    pressed_bg: #334155;
+                                    border_col: Theme.border;
+                                    text_col: Theme.text_secondary;
+                                    clicked => { root.open_event_folder(root.selected_event_id); }
+                                }
+                            }
+
+                            // Archive / Unarchive & Safe Delete row
+                            if !root.confirm_delete : HorizontalLayout {
+                                spacing: 8px;
+                                KioskChipButton {
+                                    height: 34px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: root.active_event_archived ? "Unarchive Event" : "Archive Event";
+                                    font_size: 12px;
+                                    font_weight: 700;
+                                    enabled: root.selected_event_id != "";
+                                    bg: #0f172a;
+                                    hover_bg: rgba(245, 158, 11, 0.16);
+                                    pressed_bg: rgba(245, 158, 11, 0.30);
+                                    border_col: #f59e0b;
+                                    hover_border_col: #fbbf24;
+                                    text_col: #fbbf24;
+                                    clicked => { root.toggle_archive_event(root.selected_event_id); }
+                                }
+                                KioskChipButton {
+                                    height: 34px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: "Delete Event";
+                                    font_size: 12px;
+                                    font_weight: 700;
+                                    enabled: root.selected_event_id != "";
+                                    bg: rgba(239, 68, 68, 0.14);
+                                    hover_bg: rgba(239, 68, 68, 0.28);
+                                    pressed_bg: rgba(239, 68, 68, 0.44);
+                                    border_col: Theme.error;
+                                    hover_border_col: #f87171;
+                                    text_col: #fca5a5;
+                                    clicked => { root.confirm_delete = true; }
+                                }
+                            }
+
+                            if root.confirm_delete : HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Remove event?";
+                                    color: #fca5a5;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                KioskChipButton {
+                                    height: 34px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: "Yes, Delete";
+                                    font_size: 12px;
+                                    font_weight: 800;
+                                    enabled: root.selected_event_id != "";
+                                    bg: Theme.error;
+                                    hover_bg: #dc2626;
+                                    pressed_bg: #b91c1c;
+                                    border_w: 0px;
+                                    text_col: #ffffff;
+                                    clicked => {
+                                        root.confirm_delete = false;
+                                        root.delete_event(root.selected_event_id);
+                                    }
+                                }
+                                KioskChipButton {
+                                    height: 34px;
+                                    horizontal-stretch: 1;
+                                    radius: Theme.radius_sm;
+                                    text: "Cancel";
+                                    font_size: 12px;
+                                    font_weight: 700;
+                                    bg: #0f172a;
+                                    hover_bg: #1e293b;
+                                    pressed_bg: #334155;
+                                    border_col: Theme.border;
+                                    text_col: Theme.text_secondary;
+                                    clicked => { root.confirm_delete = false; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Create New Event Card (Compact & Top-Aligned, Name Required)
+                    Rectangle {
+                        border-radius: Theme.radius_lg;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 12px;
+                            alignment: start;
+
+                            Text {
+                                text: "+ CREATE NEW EVENT";
+                                color: #f472b6;
+                                font-size: 13px;
+                                font-weight: 800;
+                                letter-spacing: 1px;
+                            }
+
+                            Text {
+                                text: "Event Name (required, e.g. Imran Wedding)";
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                            }
+
+                            Rectangle {
+                                height: 42px;
+                                border-radius: Theme.radius_sm;
+                                background: #0f172a;
+                                border-width: 1px;
+                                border-color: root.show_name_error ? Theme.error : (ti_new_event.has-focus ? Theme.primary : Theme.border_highlight);
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    ti_new_event := TextInput {
+                                        text <=> root.new_event_name;
+                                        color: Theme.text_primary;
+                                        font-size: 15px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        edited => {
+                                            if root.new_event_name != "" {
+                                                root.show_name_error = false;
+                                            }
+                                        }
+                                        accepted => {
+                                            if root.new_event_name == "" {
+                                                root.show_name_error = true;
+                                            } else {
+                                                root.show_name_error = false;
+                                                root.create_event(root.new_event_name, "4R", "Landscape");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.show_name_error : Text {
+                                text: "Event name is required before adding.";
+                                color: #fca5a5;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+
+                            KioskChipButton {
+                                width: 180px;
+                                height: 42px;
+                                radius: Theme.radius_pill;
+                                text: "+ ADD EVENT";
+                                font_size: 13px;
+                                font_weight: 800;
+                                bg: root.new_event_name != "" ? Theme.primary : #334155;
+                                hover_bg: root.new_event_name != "" ? #4f46e5 : #3b4b63;
+                                pressed_bg: root.new_event_name != "" ? #4338ca : #475569;
+                                border_w: 0px;
+                                text_col: root.new_event_name != "" ? #ffffff : #94a3b8;
+                                clicked => {
+                                    if root.new_event_name == "" {
+                                        root.show_name_error = true;
+                                    } else {
+                                        root.show_name_error = false;
+                                        root.create_event(root.new_event_name, "4R", "Landscape");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Event History Sub-View (Browse Edited + Raw + QR + Reprint for returning customers)
+            if root.show_history : HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 24px;
+
+                // Left: Sessions list in this Event
+                Rectangle {
+                    horizontal-stretch: 4;
+                    border-radius: Theme.radius_lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "SESSIONS (" + root.event_history_items.length + ")";
+                                color: #818cf8;
+                                font-size: 13px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            KioskChipButton {
+                                width: 120px;
+                                height: 32px;
+                                radius: Theme.radius_sm;
+                                text: "Open Folder";
+                                font_size: 11px;
+                                font_weight: 700;
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border;
+                                text_col: Theme.text_secondary;
+                                clicked => { root.open_event_folder(root.selected_event_id); }
+                            }
+                        }
+
+                        if root.event_history_items.length == 0 : Text {
+                            text: "No sessions recorded for this event yet.";
+                            color: Theme.text_muted;
+                            font-size: 14px;
+                        }
+
+                        Flickable {
+                            vertical-stretch: 1;
+                            content-height: root.event_history_items.length * 72px;
+
+                            VerticalLayout {
+                                y: 0px;
+                                width: parent.width;
+                                alignment: start;
+                                spacing: 8px;
+                                for item[idx] in root.event_history_items : Rectangle {
+                                    height: 64px;
+                                    border-radius: Theme.radius_md;
+                                    opacity: ta_hist.pressed ? 0.88 : 1.0;
+                                    background: ta_hist.pressed ? rgba(99, 102, 241, 0.35)
+                                        : (ta_hist.has-hover ? rgba(99, 102, 241, 0.14)
+                                        : (idx == root.selected_history_index ? rgba(99, 102, 241, 0.22) : #0f172a));
+                                    border-width: (idx == root.selected_history_index || ta_hist.pressed) ? 2px : 1px;
+                                    border-color: ta_hist.pressed ? #c7d2fe
+                                        : (ta_hist.has-hover ? #818cf8
+                                        : (idx == root.selected_history_index ? Theme.primary : Theme.border));
+
+                                    animate background { duration: 60ms; }
+                                    animate border-color { duration: 60ms; }
+                                    animate opacity { duration: 50ms; }
+
+                                    ta_hist := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.selected_history_index = idx;
+                                            root.select_history_session(item.composite_path, item.share_url);
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: space-between;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 3px;
+                                            Text {
+                                                text: item.created_at;
+                                                color: Theme.text_primary;
+                                                font-size: 14px;
+                                                font-weight: 700;
+                                            }
+                                            Text {
+                                                text: "ID: " + item.session_id;
+                                                color: Theme.text_muted;
+                                                font-size: 11px;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "Prints: " + item.printed_copies;
+                                            color: #34d399;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Right: Selected Session Edited Preview + QR + Raw 1/2/3 + Reprint
+                Rectangle {
+                    horizontal-stretch: 5;
+                    border-radius: Theme.radius_lg;
+                    background: Theme.surface;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    if root.selected_history_index >= 0 && root.selected_history_index < root.event_history_items.length : VerticalLayout {
+                        padding: 20px;
+                        spacing: 16px;
+
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            spacing: 18px;
+
+                            Rectangle {
+                                horizontal-stretch: 6;
+                                border-radius: Theme.radius_md;
+                                background: #070a13;
+                                Image {
+                                    width: parent.width - 16px;
+                                    height: parent.height - 16px;
+                                    x: 8px;
+                                    y: 8px;
+                                    source: root.history_preview_image;
+                                    image-fit: contain;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 4;
+                                alignment: center;
+                                spacing: 10px;
+                                Text {
+                                    text: "SCAN QR TO DOWNLOAD";
+                                    color: #818cf8;
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    horizontal-alignment: center;
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 170px;
+                                        height: 170px;
+                                        border-radius: Theme.radius_md;
+                                        background: #ffffff;
+                                        Image {
+                                            width: parent.width - 14px;
+                                            height: parent.height - 14px;
+                                            x: 7px;
+                                            y: 7px;
+                                            source: root.history_qr_image;
+                                            image-fit: contain;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Action buttons: Edited + Raw 1/2/3 + Reprint
+                        HorizontalLayout {
+                            spacing: 10px;
+                            AnimatedButton {
+                                text: "REPRINT EDITED";
+                                busy_text: "PRINTING...";
+                                width: 190px;
+                                btn_width: 190px;
+                                btn_height: 44px;
+                                font_size: 13px;
+                                primary: true;
+                                enabled: root.event_history_items[root.selected_history_index].composite_path != "" && !root.is_printing_busy;
+                                busy: root.is_printing_busy;
+                                clicked => {
+                                    if (root.event_history_items[root.selected_history_index].composite_path != "" && !root.is_printing_busy) {
+                                        root.reprint_history_item(
+                                            root.event_history_items[root.selected_history_index].composite_path,
+                                            root.event_history_items[root.selected_history_index].is_strip
+                                        );
+                                    }
+                                }
+                            }
+                            KioskChipButton {
+                                height: 44px;
+                                horizontal-stretch: 1;
+                                radius: Theme.radius_sm;
+                                text: "Edited";
+                                font_size: 12px;
+                                font_weight: 700;
+                                enabled: root.event_history_items[root.selected_history_index].composite_path != "";
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border;
+                                text_col: Theme.text_primary;
+                                clicked => {
+                                    root.open_file_in_viewer(root.event_history_items[root.selected_history_index].composite_path);
+                                }
+                            }
+                            for raw_btn in [
+                                { lbl: "Raw 1", p: root.event_history_items[root.selected_history_index].raw_pose_1 },
+                                { lbl: "Raw 2", p: root.event_history_items[root.selected_history_index].raw_pose_2 },
+                                { lbl: "Raw 3", p: root.event_history_items[root.selected_history_index].raw_pose_3 },
+                            ] : KioskChipButton {
+                                height: 44px;
+                                horizontal-stretch: 1;
+                                radius: Theme.radius_sm;
+                                text: raw_btn.lbl;
+                                font_size: 12px;
+                                font_weight: 700;
+                                enabled: raw_btn.p != "";
+                                bg: #0f172a;
+                                hover_bg: #1e293b;
+                                pressed_bg: #334155;
+                                border_col: Theme.border;
+                                text_col: Theme.text_secondary;
+                                clicked => { root.open_file_in_viewer(raw_btn.p); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pre-Launch Hardware Warning Modal (Camera / Printer not detected)
+        if root.hw_warning_visible : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: rgba(2, 6, 23, 0.80);
+
+            TouchArea {} // block clicks behind modal
+
+            Rectangle {
+                width: 560px;
+                height: 330px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: Theme.radius_lg;
+                background: Theme.surface;
+                border-width: 2px;
+                border-color: #f59e0b;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    Text {
+                        text: "HARDWARE CHECK WARNING";
+                        color: #fbbf24;
+                        font-size: 14px;
+                        font-weight: 800;
+                        letter-spacing: 1px;
+                    }
+
+                    Text {
+                        text: "Some hardware is not ready. Check USB cables or power before starting the booth.";
+                        color: Theme.text_secondary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+
+                    // Camera status row
+                    Rectangle {
+                        height: 52px;
+                        border-radius: Theme.radius_md;
+                        background: root.hw_camera_ok ? rgba(16, 185, 129, 0.14) : rgba(239, 68, 68, 0.16);
+                        border-width: 1px;
+                        border-color: root.hw_camera_ok ? Theme.success : Theme.error;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: space-between;
+                            Text {
+                                text: "Camera";
+                                color: Theme.text_primary;
+                                font-size: 14px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.hw_camera_text;
+                                color: root.hw_camera_ok ? #34d399 : #fca5a5;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Printer status row
+                    Rectangle {
+                        height: 52px;
+                        border-radius: Theme.radius_md;
+                        background: root.hw_printer_ok ? rgba(16, 185, 129, 0.14) : rgba(239, 68, 68, 0.16);
+                        border-width: 1px;
+                        border-color: root.hw_printer_ok ? Theme.success : Theme.error;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: space-between;
+                            Text {
+                                text: "Printer";
+                                color: Theme.text_primary;
+                                font-size: 14px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.hw_printer_text;
+                                color: root.hw_printer_ok ? #34d399 : #fca5a5;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Action buttons: Retry Check | Continue Anyway | Cancel
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        KioskChipButton {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            radius: Theme.radius_sm;
+                            text: "Retry Check";
+                            busy_text: "Checking...";
+                            font_size: 13px;
+                            font_weight: 800;
+                            enabled: !root.is_launching_booth;
+                            busy: root.is_launching_booth;
+                            bg: Theme.primary;
+                            hover_bg: #4f46e5;
+                            pressed_bg: #4338ca;
+                            border_w: 0px;
+                            text_col: #ffffff;
+                            clicked => {
+                                root.launch_event(root.selected_event_id);
+                            }
+                        }
+
+                        KioskChipButton {
+                            horizontal-stretch: 1;
+                            height: 44px;
+                            radius: Theme.radius_sm;
+                            text: "Continue Anyway";
+                            font_size: 13px;
+                            font_weight: 800;
+                            enabled: !root.is_launching_booth;
+                            bg: rgba(245, 158, 11, 0.20);
+                            hover_bg: rgba(245, 158, 11, 0.34);
+                            pressed_bg: rgba(245, 158, 11, 0.48);
+                            border_col: #f59e0b;
+                            hover_border_col: #fbbf24;
+                            text_col: #fbbf24;
+                            clicked => {
+                                root.hw_warning_visible = false;
+                                root.force_launch_event(root.selected_event_id);
+                            }
+                        }
+
+                        KioskChipButton {
+                            width: 100px;
+                            height: 44px;
+                            radius: Theme.radius_sm;
+                            text: "Cancel";
+                            font_size: 13px;
+                            font_weight: 700;
+                            enabled: !root.is_launching_booth;
+                            bg: #0f172a;
+                            hover_bg: #1e293b;
+                            pressed_bg: #334155;
+                            border_col: Theme.border;
+                            text_col: Theme.text_secondary;
+                            clicked => {
+                                if (!root.is_launching_booth) {
+                                    root.hw_warning_visible = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

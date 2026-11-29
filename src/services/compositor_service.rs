@@ -1,4 +1,5 @@
 use image::{imageops, ImageBuffer, Rgba, RgbaImage};
+use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{error, info, warn};
@@ -8,10 +9,120 @@ use crate::models::TemplateConfig;
 pub struct CompositorService;
 
 impl CompositorService {
+    /// Decodes, center-crops, and resizes a single captured photo to fit its target template slot.
+    #[allow(dead_code)]
+    pub fn prepare_slot_image(
+        photo_path: &Path,
+        slot_width: u32,
+        slot_height: u32,
+    ) -> anyhow::Result<RgbaImage> {
+        if !photo_path.exists() {
+            anyhow::bail!("Photo file {:?} does not exist", photo_path);
+        }
+        let dyn_img = image::open(photo_path)?;
+        Self::prepare_slot_from_dynamic(&dyn_img, slot_width, slot_height)
+    }
+
+    /// Center-crops and resizes an already-decoded image to fit its target template slot.
+    pub fn prepare_slot_from_dynamic(
+        dyn_img: &image::DynamicImage,
+        slot_width: u32,
+        slot_height: u32,
+    ) -> anyhow::Result<RgbaImage> {
+        if slot_width == 0 || slot_height == 0 {
+            anyhow::bail!("Invalid slot dimensions {}x{}", slot_width, slot_height);
+        }
+
+        let rgba_src = dyn_img.to_rgba8();
+        let sw = rgba_src.width();
+        let sh = rgba_src.height();
+        if sw == 0 || sh == 0 {
+            anyhow::bail!("Source image has zero dimensions");
+        }
+
+        let target_ratio = slot_width as f32 / slot_height as f32;
+        let src_ratio = sw as f32 / sh as f32;
+
+        // Center Crop (Aspect Ratio Cover)
+        let (crop_x, crop_y, crop_w, crop_h) = if src_ratio > target_ratio {
+            let cw = ((sh as f32 * target_ratio).round() as u32).min(sw);
+            let cx = (sw.saturating_sub(cw)) / 2;
+            (cx, 0, cw, sh)
+        } else {
+            let ch = ((sw as f32 / target_ratio).round() as u32).min(sh);
+            let cy = (sh.saturating_sub(ch)) / 2;
+            (0, cy, sw, ch)
+        };
+
+        let cropped = imageops::crop_imm(
+            &rgba_src,
+            crop_x,
+            crop_y,
+            crop_w.min(sw.saturating_sub(crop_x)),
+            crop_h.min(sh.saturating_sub(crop_y)),
+        )
+        .to_image();
+
+        Ok(imageops::resize(
+            &cropped,
+            slot_width,
+            slot_height,
+            imageops::FilterType::Lanczos3,
+        ))
+    }
+
+    #[allow(dead_code)]
     pub fn compose(
         photo_paths: &[PathBuf],
         template: &TemplateConfig,
         session_id: &str,
+    ) -> anyhow::Result<(PathBuf, Vec<u8>, u32, u32)> {
+        let prepared_slots: Vec<Option<RgbaImage>> = template
+            .slots
+            .par_iter()
+            .map(|slot| {
+                let photo_path = photo_paths.get(slot.effective_photo_index())?;
+                if !photo_path.exists() {
+                    warn!(
+                        "Photo file {:?} does not exist. Skipping slot {}.",
+                        photo_path, slot.index
+                    );
+                    return None;
+                }
+                match Self::prepare_slot_image(photo_path, slot.width, slot.height) {
+                    Ok(img) => Some(img),
+                    Err(e) => {
+                        error!("Failed to prepare photo at {:?}: {:?}", photo_path, e);
+                        None
+                    }
+                }
+            })
+            .collect();
+
+        Self::compose_prepared(&prepared_slots, template, session_id)
+    }
+
+    /// Composes a 300 DPI print layout from pre-cropped/pre-resized slot images into `output/composites`.
+    #[allow(dead_code)]
+    pub fn compose_prepared(
+        prepared_slots: &[Option<RgbaImage>],
+        template: &TemplateConfig,
+        session_id: &str,
+    ) -> anyhow::Result<(PathBuf, Vec<u8>, u32, u32)> {
+        Self::compose_prepared_to_dir(
+            prepared_slots,
+            template,
+            session_id,
+            Path::new("output/composites"),
+        )
+    }
+
+    /// Composes a 300 DPI print layout from pre-cropped/pre-resized slot images into a target directory.
+    pub fn compose_prepared_to_dir(
+        prepared_slots: &[Option<RgbaImage>],
+        template: &TemplateConfig,
+        session_id: &str,
+        out_dir: &Path,
     ) -> anyhow::Result<(PathBuf, Vec<u8>, u32, u32)> {
         let canvas_w = template.canvas_width;
         let canvas_h = template.canvas_height;
@@ -29,94 +140,70 @@ impl CompositorService {
         let mut canvas: RgbaImage =
             ImageBuffer::from_pixel(canvas_w, canvas_h, Rgba([255, 255, 255, 255]));
 
-        // 2. Crop and paste each photo into its corresponding slot
-        for slot in &template.slots {
-            if let Some(photo_path) = photo_paths.get(slot.index) {
-                if !photo_path.exists() {
-                    warn!(
-                        "Photo file {:?} does not exist. Skipping slot {}.",
-                        photo_path, slot.index
-                    );
-                    continue;
-                }
-
-                match image::open(photo_path) {
-                    Ok(dyn_img) => {
-                        let rgba_src = dyn_img.to_rgba8();
-                        let sw = rgba_src.width();
-                        let sh = rgba_src.height();
-
-                        if sw == 0 || sh == 0 || slot.width == 0 || slot.height == 0 {
-                            continue;
-                        }
-
-                        let target_ratio = slot.width as f32 / slot.height as f32;
-                        let src_ratio = sw as f32 / sh as f32;
-
-                        // Center Crop (Aspect Ratio Cover)
-                        let (crop_x, crop_y, crop_w, crop_h) = if src_ratio > target_ratio {
-                            let cw = ((sh as f32 * target_ratio).round() as u32).min(sw);
-                            let cx = (sw.saturating_sub(cw)) / 2;
-                            (cx, 0, cw, sh)
-                        } else {
-                            let ch = ((sw as f32 / target_ratio).round() as u32).min(sh);
-                            let cy = (sh.saturating_sub(ch)) / 2;
-                            (0, cy, sw, ch)
-                        };
-
-                        let cropped = imageops::crop_imm(
-                            &rgba_src,
-                            crop_x,
-                            crop_y,
-                            crop_w.min(sw.saturating_sub(crop_x)),
-                            crop_h.min(sh.saturating_sub(crop_y)),
+        // Load optional template image (auto-detect format even if extension differs)
+        let overlay_path = Path::new(&template.overlay_png);
+        let loaded_overlay: Option<(RgbaImage, bool)> =
+            if !template.overlay_png.is_empty() && overlay_path.exists() {
+                let decoded = image::ImageReader::open(overlay_path)
+                    .ok()
+                    .and_then(|r| r.with_guessed_format().ok())
+                    .and_then(|r| r.decode().ok());
+                decoded.map(|overlay_dyn| {
+                    let rgba = if overlay_dyn.width() != canvas_w || overlay_dyn.height() != canvas_h {
+                        imageops::resize(
+                            &overlay_dyn.to_rgba8(),
+                            canvas_w,
+                            canvas_h,
+                            imageops::FilterType::Lanczos3,
                         )
-                        .to_image();
+                    } else {
+                        overlay_dyn.to_rgba8()
+                    };
+                    let has_cutouts = rgba.pixels().any(|p| p[3] < 245);
+                    (rgba, has_cutouts)
+                })
+            } else {
+                None
+            };
 
-                        // Fast high-quality resize
-                        let resized = imageops::resize(
-                            &cropped,
-                            slot.width,
-                            slot.height,
-                            imageops::FilterType::Triangle,
+        // If opaque background (e.g. JPG), draw it underneath photos; if transparent PNG, draw on top
+        if let Some((ref bg_rgba, false)) = loaded_overlay {
+            imageops::overlay(&mut canvas, bg_rgba, 0, 0);
+        }
+
+        // 2. Paste each prepared photo into its corresponding slot
+        for (idx, slot) in template.slots.iter().enumerate() {
+            if let Some(Some(resized)) = prepared_slots.get(idx) {
+                imageops::overlay(&mut canvas, resized, slot.x as i64, slot.y as i64);
+                if template.is_strip_2x6 && template.slots.len() <= 3 {
+                    if canvas_h >= canvas_w && canvas_w >= 1200 {
+                        let half_w = canvas_w / 2;
+                        imageops::overlay(
+                            &mut canvas,
+                            resized,
+                            (slot.x + half_w) as i64,
+                            slot.y as i64,
                         );
-
-                        // Overlay onto left slot (and duplicate onto right half BEFORE overlay PNG for 2x6 strips)
-                        imageops::overlay(&mut canvas, &resized, slot.x as i64, slot.y as i64);
-                        if template.is_strip_2x6 && canvas_w >= 1200 {
-                            let half_w = canvas_w / 2;
-                            imageops::overlay(
-                                &mut canvas,
-                                &resized,
-                                (slot.x + half_w) as i64,
-                                slot.y as i64,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to open photo at {:?}: {:?}", photo_path, e);
+                    } else if canvas_w > canvas_h && canvas_h >= 1200 {
+                        let half_h = canvas_h / 2;
+                        imageops::overlay(
+                            &mut canvas,
+                            resized,
+                            slot.x as i64,
+                            (slot.y + half_h) as i64,
+                        );
                     }
                 }
             }
         }
 
-        // 3. Alpha-blend template overlay PNG on top (preserves crisp center cut-line on 2x6)
-        let overlay_path = Path::new(&template.overlay_png);
-        if overlay_path.exists() {
-            match image::open(overlay_path) {
-                Ok(overlay_dyn) => {
-                    let overlay_rgba = overlay_dyn.to_rgba8();
-                    imageops::overlay(&mut canvas, &overlay_rgba, 0, 0);
-                    info!("Applied overlay PNG {:?}", overlay_path);
-                }
-                Err(e) => {
-                    warn!("Failed to load overlay PNG {:?}: {:?}", overlay_path, e);
-                }
-            }
+        // 3. Alpha-blend transparent PNG overlay on top
+        if let Some((ref ov_rgba, true)) = loaded_overlay {
+            imageops::overlay(&mut canvas, ov_rgba, 0, 0);
+            info!("Applied transparent overlay PNG {:?}", overlay_path);
         }
 
         // 5. Convert to RGB8 and save as high-res 300 DPI JPEG
-        let out_dir = Path::new("output/composites");
         fs::create_dir_all(out_dir)?;
 
         let dest_filename = format!("session_{}.jpg", session_id);
