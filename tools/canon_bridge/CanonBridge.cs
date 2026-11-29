@@ -7,11 +7,14 @@ using System.Drawing.Printing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Printing;
+using System.Printing.Interop;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml;
 using CameraControl.Devices;
 using CameraControl.Devices.Canon;
 using CameraControl.Devices.Classes;
@@ -1012,6 +1015,153 @@ namespace CanonBridge
             return altMatch ?? fuzzyMatch;
         }
 
+        private static bool TryApplyDnpPrintTicket(PrintDocument pd, string printerName, bool imgIsLandscape, bool isStrip)
+        {
+            try
+            {
+                using (var ps = new LocalPrintServer())
+                using (var pq = ps.GetPrintQueue(printerName))
+                {
+                    if (pq == null || pq.UserPrintTicket == null) return false;
+
+                    string capXmlStr;
+                    using (var capStream = pq.GetPrintCapabilitiesAsXml())
+                    using (var capReader = new StreamReader(capStream))
+                    {
+                        capXmlStr = capReader.ReadToEnd();
+                    }
+
+                    var capDoc = new XmlDocument();
+                    capDoc.LoadXml(capXmlStr);
+
+                    string wantedPaperDisplay = isStrip
+                        ? (imgIsLandscape ? "(6x4) x 2" : "PR (4x6) x 2")
+                        : (imgIsLandscape ? "(6x4)" : "PR (4x6)");
+                    string altPaperDisplay = isStrip
+                        ? (imgIsLandscape ? "PR (4x6) x 2" : "(6x4) x 2")
+                        : (imgIsLandscape ? "PR (4x6)" : "(6x4)");
+
+                    string mediaOptionName = FindCapabilityOptionName(capDoc, "PageMediaSize", wantedPaperDisplay)
+                        ?? FindCapabilityOptionName(capDoc, "PageMediaSize", altPaperDisplay);
+                    string cutterOptionName = FindCapabilityOptionContains(capDoc, "DocumentCUTTERCONTROL", isStrip ? "CUT_2INCH" : "CUT_STANDARD");
+                    string marginOptionName = FindCapabilityOptionContains(capDoc, "DocumentPrintMargin", "MarginOff");
+                    string orientOptionName = imgIsLandscape ? "psk:Landscape" : "psk:Portrait";
+
+                    var ptDoc = new XmlDocument();
+                    using (var ptStream = pq.UserPrintTicket.GetXmlStream())
+                    using (var ptReader = new StreamReader(ptStream))
+                    {
+                        ptDoc.LoadXml(ptReader.ReadToEnd());
+                    }
+
+                    if (!string.IsNullOrEmpty(mediaOptionName))
+                        SetTicketFeatureOption(ptDoc, "PageMediaSize", mediaOptionName);
+                    if (!string.IsNullOrEmpty(cutterOptionName))
+                        SetTicketFeatureOption(ptDoc, "DocumentCUTTERCONTROL", cutterOptionName);
+                    if (!string.IsNullOrEmpty(marginOptionName))
+                        SetTicketFeatureOption(ptDoc, "DocumentPrintMargin", marginOptionName);
+                    SetTicketFeatureOption(ptDoc, "PageOrientation", orientOptionName);
+
+                    PrintTicket editedPt;
+                    using (var ms = new MemoryStream())
+                    {
+                        ptDoc.Save(ms);
+                        ms.Position = 0;
+                        editedPt = new PrintTicket(ms);
+                    }
+
+                    ValidationResult res = pq.MergeAndValidatePrintTicket(pq.UserPrintTicket, editedPt);
+                    using (var conv = new PrintTicketConverter(printerName, pq.ClientPrintSchemaVersion))
+                    {
+                        byte[] devBytes = conv.ConvertPrintTicketToDevMode(res.ValidatedPrintTicket, BaseDevModeType.UserDefault);
+                        IntPtr hDev = Marshal.AllocHGlobal(devBytes.Length);
+                        try
+                        {
+                            Marshal.Copy(devBytes, 0, hDev, devBytes.Length);
+                            pd.PrinterSettings.SetHdevmode(hDev);
+                            pd.DefaultPageSettings.SetHdevmode(hDev);
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(hDev);
+                        }
+                    }
+
+                    Log("Applied DNP PrintTicket '" + printerName + "' (strip=" + isStrip + "): Media=" + (mediaOptionName ?? "default")
+                        + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName);
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("PrintTicket fallback (" + printerName + "): " + ex.Message);
+                return false;
+            }
+        }
+
+        private static string FindCapabilityOptionName(XmlDocument capDoc, string featureSuffix, string wantedDisplay)
+        {
+            XmlNodeList features = capDoc.SelectNodes("//*[local-name()='Feature']");
+            if (features == null) return null;
+            foreach (XmlNode f in features)
+            {
+                string fname = f.Attributes != null && f.Attributes["name"] != null ? f.Attributes["name"].Value : "";
+                if (!fname.EndsWith(featureSuffix, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (XmlNode child in f.ChildNodes)
+                {
+                    if (child.LocalName != "Option") continue;
+                    string optName = child.Attributes != null && child.Attributes["name"] != null ? child.Attributes["name"].Value : "";
+                    foreach (XmlNode prop in child.ChildNodes)
+                    {
+                        if (prop.LocalName == "Property" && prop.InnerText != null &&
+                            string.Equals(prop.InnerText.Trim(), wantedDisplay, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return optName;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static string FindCapabilityOptionContains(XmlDocument capDoc, string featureSuffix, string needle)
+        {
+            XmlNodeList features = capDoc.SelectNodes("//*[local-name()='Feature']");
+            if (features == null) return null;
+            foreach (XmlNode f in features)
+            {
+                string fname = f.Attributes != null && f.Attributes["name"] != null ? f.Attributes["name"].Value : "";
+                if (!fname.EndsWith(featureSuffix, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (XmlNode child in f.ChildNodes)
+                {
+                    if (child.LocalName != "Option") continue;
+                    string optName = child.Attributes != null && child.Attributes["name"] != null ? child.Attributes["name"].Value : "";
+                    if (optName.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return optName;
+                }
+            }
+            return null;
+        }
+
+        private static void SetTicketFeatureOption(XmlDocument ptDoc, string featureSuffix, string optionName)
+        {
+            XmlNodeList features = ptDoc.SelectNodes("//*[local-name()='Feature']");
+            if (features == null) return;
+            foreach (XmlNode f in features)
+            {
+                string fname = f.Attributes != null && f.Attributes["name"] != null ? f.Attributes["name"].Value : "";
+                if (!fname.EndsWith(featureSuffix, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (XmlNode child in f.ChildNodes)
+                {
+                    if (child.LocalName == "Option" && child.Attributes != null && child.Attributes["name"] != null)
+                    {
+                        child.Attributes["name"].Value = optionName;
+                        return;
+                    }
+                }
+            }
+        }
+
         private static void PrintImageDirect(string imagePath, string printerName, int copies, bool isStrip)
         {
             using (Image img = Image.FromFile(imagePath))
@@ -1025,17 +1175,21 @@ namespace CanonBridge
                         pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
                         pd.OriginAtMargins = false;
 
-                        PaperSize chosenPaper = FindBestDnpPaperSize(pd.PrinterSettings, imgIsLandscape, isStrip);
-                        if (chosenPaper != null)
+                        if (!TryApplyDnpPrintTicket(pd, printerName, imgIsLandscape, isStrip))
                         {
-                            pd.DefaultPageSettings.PaperSize = chosenPaper;
+                            PaperSize chosenPaper = FindBestDnpPaperSize(pd.PrinterSettings, imgIsLandscape, isStrip);
+                            if (chosenPaper != null)
+                            {
+                                pd.DefaultPageSettings.PaperSize = chosenPaper;
+                            }
+                            PaperSize paper = pd.DefaultPageSettings.PaperSize;
+                            bool paperIsLandscape = paper != null && paper.Width > paper.Height;
+                            pd.DefaultPageSettings.Landscape = (imgIsLandscape != paperIsLandscape);
                         }
 
-                        PaperSize paper = pd.DefaultPageSettings.PaperSize;
-                        bool paperIsLandscape = paper != null && paper.Width > paper.Height;
-                        pd.DefaultPageSettings.Landscape = (imgIsLandscape != paperIsLandscape);
+                        PaperSize activePaper = pd.DefaultPageSettings.PaperSize;
                         Log("Print setup '" + printerName + "' (strip=" + isStrip + "): Img=" + img.Width + "x" + img.Height
-                            + " Paper=" + (paper != null ? paper.PaperName + "(RawKind=" + paper.RawKind + "," + paper.Width + "x" + paper.Height + ")" : "null")
+                            + " Paper=" + (activePaper != null ? activePaper.PaperName + "(RawKind=" + activePaper.RawKind + "," + activePaper.Width + "x" + activePaper.Height + ")" : "null")
                             + " Landscape=" + pd.DefaultPageSettings.Landscape
                             + " Bounds=" + pd.DefaultPageSettings.Bounds.Width + "x" + pd.DefaultPageSettings.Bounds.Height);
                         pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
@@ -1055,7 +1209,27 @@ namespace CanonBridge
                             }
                             try
                             {
-                                e.Graphics.DrawImage(drawImg, e.PageBounds);
+                                Color bg = Color.White;
+                                var bmp = drawImg as Bitmap;
+                                if (bmp != null && bmp.Width > 4 && bmp.Height > 4)
+                                {
+                                    bg = bmp.GetPixel(2, 2);
+                                }
+                                using (var bgBrush = new SolidBrush(bg))
+                                {
+                                    e.Graphics.FillRectangle(bgBrush, e.PageBounds);
+                                }
+
+                                // Compensate DNP borderless overscan (~6.5/7.5 hundredths/in) so logos near edges are never clipped
+                                int insetX = (e.PageBounds.Width > 380) ? Math.Max(4, (int)Math.Round(e.PageBounds.Width * 0.015)) : 0;
+                                int insetY = (e.PageBounds.Height > 380) ? Math.Max(4, (int)Math.Round(e.PageBounds.Height * 0.012)) : 0;
+                                var targetRect = new Rectangle(
+                                    e.PageBounds.X + insetX,
+                                    e.PageBounds.Y + insetY,
+                                    Math.Max(10, e.PageBounds.Width - (insetX * 2)),
+                                    Math.Max(10, e.PageBounds.Height - (insetY * 2))
+                                );
+                                e.Graphics.DrawImage(drawImg, targetRect);
                             }
                             finally
                             {

@@ -280,7 +280,17 @@ for ($i = 0; $i -lt {num_copies}; $i++) {{
             $rotated = $true
         }}
         try {{
-            $e.Graphics.DrawImage($drawImg, $e.PageBounds)
+            $bg = [System.Drawing.Color]::White
+            if (($drawImg -is [System.Drawing.Bitmap]) -and $drawImg.Width -gt 4 -and $drawImg.Height -gt 4) {{
+                $bg = $drawImg.GetPixel(2, 2)
+            }}
+            $brush = New-Object System.Drawing.SolidBrush($bg)
+            $e.Graphics.FillRectangle($brush, $e.PageBounds)
+            $brush.Dispose()
+            $insetX = if ($e.PageBounds.Width -gt 380) {{ [Math]::Max(4, [int][Math]::Round($e.PageBounds.Width * 0.015)) }} else {{ 0 }}
+            $insetY = if ($e.PageBounds.Height -gt 380) {{ [Math]::Max(4, [int][Math]::Round($e.PageBounds.Height * 0.012)) }} else {{ 0 }}
+            $rect = New-Object System.Drawing.Rectangle(($e.PageBounds.X + $insetX), ($e.PageBounds.Y + $insetY), [Math]::Max(10, $e.PageBounds.Width - ($insetX * 2)), [Math]::Max(10, $e.PageBounds.Height - ($insetY * 2)))
+            $e.Graphics.DrawImage($drawImg, $rect)
         }} finally {{
             if ($rotated) {{ $drawImg.Dispose() }}
         }}
