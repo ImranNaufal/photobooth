@@ -209,6 +209,7 @@ impl PrinterProvider for DnpRx1hsPrinter {
                     ("printer", target_printer),
                     ("fallback", self.default_printer_name.as_str()),
                     ("copies", &num_copies.to_string()),
+                    ("strip", if is_strip_2x6 { "1" } else { "0" }),
                 ])
                 .send()
             {
@@ -254,11 +255,15 @@ if ($wmiP.PrinterStatus -eq 1 -or ($wmiP.DetectedErrorState -ne 0 -and $wmiP.Det
 }}
 $img = [System.Drawing.Image]::FromFile('{clean_path}')
 $imgIsLandscape = $img.Width -gt $img.Height
+$isStrip = {is_strip_ps}
 for ($i = 0; $i -lt {num_copies}; $i++) {{
     $pd = New-Object System.Drawing.Printing.PrintDocument
     $pd.PrinterSettings.PrinterName = $target
     $pd.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
     $pd.OriginAtMargins = $false
+    $exactPref = if ($isStrip) {{ if ($imgIsLandscape) {{ "(6x4) x 2" }} else {{ "PR (4x6) x 2" }} }} else {{ if ($imgIsLandscape) {{ "(6x4)" }} else {{ "PR (4x6)" }} }}
+    $chosenPz = $pd.PrinterSettings.PaperSizes | Where-Object {{ $_.PaperName -eq $exactPref }} | Select-Object -First 1
+    if ($chosenPz) {{ $pd.DefaultPageSettings.PaperSize = $chosenPz }}
     $paper = $pd.DefaultPageSettings.PaperSize
     $paperIsLandscape = ($null -ne $paper) -and ($paper.Width -gt $paper.Height)
     $pd.DefaultPageSettings.Landscape = ($imgIsLandscape -ne $paperIsLandscape)
@@ -289,7 +294,8 @@ $img.Dispose()
             target_printer = target_printer,
             default_printer = self.default_printer_name,
             clean_path = clean_path,
-            num_copies = num_copies
+            num_copies = num_copies,
+            is_strip_ps = if is_strip_2x6 { "$true" } else { "$false" }
         );
 
         #[cfg(target_os = "windows")]

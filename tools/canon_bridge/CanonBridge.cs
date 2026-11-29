@@ -760,6 +760,7 @@ namespace CanonBridge
                         string imgPath = query.ContainsKey("path") ? query["path"] : "";
                         string primary = query.ContainsKey("printer") ? query["printer"] : "";
                         string fallback = query.ContainsKey("fallback") ? query["fallback"] : "";
+                        bool isStrip = query.ContainsKey("strip") && (query["strip"] == "1" || string.Equals(query["strip"], "true", StringComparison.OrdinalIgnoreCase));
                         int copies = 1;
                         if (query.ContainsKey("copies")) int.TryParse(query["copies"], out copies);
                         if (copies < 1) copies = 1;
@@ -789,8 +790,8 @@ namespace CanonBridge
                         try
                         {
                             var printSw = Stopwatch.StartNew();
-                            PrintImageDirect(imgPath, resolved, copies);
-                            Log("Printed " + copies + " copy(s) to '" + resolved + "' in " + printSw.ElapsedMilliseconds + "ms");
+                            PrintImageDirect(imgPath, resolved, copies, isStrip);
+                            Log("Printed " + copies + " copy(s) (strip=" + isStrip + ") to '" + resolved + "' in " + printSw.ElapsedMilliseconds + "ms");
                             WriteHttpText(stream, 200, "OK", "Printed to " + resolved);
                         }
                         catch (Exception ex)
@@ -984,7 +985,34 @@ namespace CanonBridge
             }
         }
 
-        private static void PrintImageDirect(string imagePath, string printerName, int copies)
+        private static PaperSize FindBestDnpPaperSize(PrinterSettings settings, bool imgIsLandscape, bool isStrip)
+        {
+            string exactPreferred = isStrip
+                ? (imgIsLandscape ? "(6x4) x 2" : "PR (4x6) x 2")
+                : (imgIsLandscape ? "(6x4)" : "PR (4x6)");
+            string altPreferred = isStrip
+                ? (imgIsLandscape ? "PR (4x6) x 2" : "(6x4) x 2")
+                : (imgIsLandscape ? "PR (4x6)" : "(6x4)");
+
+            PaperSize altMatch = null;
+            PaperSize fuzzyMatch = null;
+            foreach (PaperSize pz in settings.PaperSizes)
+            {
+                if (string.Equals(pz.PaperName, exactPreferred, StringComparison.OrdinalIgnoreCase))
+                    return pz;
+                if (altMatch == null && string.Equals(pz.PaperName, altPreferred, StringComparison.OrdinalIgnoreCase))
+                    altMatch = pz;
+
+                string lower = (pz.PaperName ?? "").ToLowerInvariant();
+                bool hasX2 = lower.Contains("x 2") || lower.Contains("x2");
+                bool is4x6Family = lower.Contains("4x6") || lower.Contains("6x4");
+                if (fuzzyMatch == null && is4x6Family && (hasX2 == isStrip))
+                    fuzzyMatch = pz;
+            }
+            return altMatch ?? fuzzyMatch;
+        }
+
+        private static void PrintImageDirect(string imagePath, string printerName, int copies, bool isStrip)
         {
             using (Image img = Image.FromFile(imagePath))
             {
@@ -996,11 +1024,18 @@ namespace CanonBridge
                         pd.PrinterSettings.PrinterName = printerName;
                         pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
                         pd.OriginAtMargins = false;
+
+                        PaperSize chosenPaper = FindBestDnpPaperSize(pd.PrinterSettings, imgIsLandscape, isStrip);
+                        if (chosenPaper != null)
+                        {
+                            pd.DefaultPageSettings.PaperSize = chosenPaper;
+                        }
+
                         PaperSize paper = pd.DefaultPageSettings.PaperSize;
                         bool paperIsLandscape = paper != null && paper.Width > paper.Height;
                         pd.DefaultPageSettings.Landscape = (imgIsLandscape != paperIsLandscape);
-                        Log("Print setup '" + printerName + "': Img=" + img.Width + "x" + img.Height
-                            + " Paper=" + (paper != null ? paper.PaperName + "(" + paper.Width + "x" + paper.Height + ")" : "null")
+                        Log("Print setup '" + printerName + "' (strip=" + isStrip + "): Img=" + img.Width + "x" + img.Height
+                            + " Paper=" + (paper != null ? paper.PaperName + "(RawKind=" + paper.RawKind + "," + paper.Width + "x" + paper.Height + ")" : "null")
                             + " Landscape=" + pd.DefaultPageSettings.Landscape
                             + " Bounds=" + pd.DefaultPageSettings.Bounds.Width + "x" + pd.DefaultPageSettings.Bounds.Height);
                         pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
