@@ -253,21 +253,32 @@ if ($wmiP.PrinterStatus -eq 1 -or ($wmiP.DetectedErrorState -ne 0 -and $wmiP.Det
     throw "Printer '$target' is in error state (Paper Out/Jam) — not queued"
 }}
 $img = [System.Drawing.Image]::FromFile('{clean_path}')
+$imgIsLandscape = $img.Width -gt $img.Height
 for ($i = 0; $i -lt {num_copies}; $i++) {{
     $pd = New-Object System.Drawing.Printing.PrintDocument
     $pd.PrinterSettings.PrinterName = $target
     $pd.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
     $pd.OriginAtMargins = $false
-    if ($img.Width -gt $img.Height) {{
-        $pd.DefaultPageSettings.Landscape = $true
-    }} else {{
-        $pd.DefaultPageSettings.Landscape = $false
-    }}
+    $paper = $pd.DefaultPageSettings.PaperSize
+    $paperIsLandscape = ($null -ne $paper) -and ($paper.Width -gt $paper.Height)
+    $pd.DefaultPageSettings.Landscape = ($imgIsLandscape -ne $paperIsLandscape)
     $pd.add_PrintPage({{
         param($sender, $e)
         $e.Graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
         $e.Graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $e.Graphics.DrawImage($img, $e.PageBounds)
+        $pageIsLandscape = $e.PageBounds.Width -gt $e.PageBounds.Height
+        $drawImg = $img
+        $rotated = $false
+        if ($pageIsLandscape -ne ($img.Width -gt $img.Height)) {{
+            $drawImg = $img.Clone()
+            $drawImg.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
+            $rotated = $true
+        }}
+        try {{
+            $e.Graphics.DrawImage($drawImg, $e.PageBounds)
+        }} finally {{
+            if ($rotated) {{ $drawImg.Dispose() }}
+        }}
         $e.HasMorePages = $false
     }})
     $pd.Print()

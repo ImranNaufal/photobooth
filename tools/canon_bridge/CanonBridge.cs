@@ -988,7 +988,7 @@ namespace CanonBridge
         {
             using (Image img = Image.FromFile(imagePath))
             {
-                bool landscape = img.Width > img.Height;
+                bool imgIsLandscape = img.Width > img.Height;
                 for (int i = 0; i < copies; i++)
                 {
                     using (var pd = new PrintDocument())
@@ -996,14 +996,36 @@ namespace CanonBridge
                         pd.PrinterSettings.PrinterName = printerName;
                         pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
                         pd.OriginAtMargins = false;
-                        pd.DefaultPageSettings.Landscape = landscape;
+                        PaperSize paper = pd.DefaultPageSettings.PaperSize;
+                        bool paperIsLandscape = paper != null && paper.Width > paper.Height;
+                        pd.DefaultPageSettings.Landscape = (imgIsLandscape != paperIsLandscape);
+                        Log("Print setup '" + printerName + "': Img=" + img.Width + "x" + img.Height
+                            + " Paper=" + (paper != null ? paper.PaperName + "(" + paper.Width + "x" + paper.Height + ")" : "null")
+                            + " Landscape=" + pd.DefaultPageSettings.Landscape
+                            + " Bounds=" + pd.DefaultPageSettings.Bounds.Width + "x" + pd.DefaultPageSettings.Bounds.Height);
                         pd.PrintPage += delegate(object sender, PrintPageEventArgs e)
                         {
                             e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
                             e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
                             e.Graphics.CompositingQuality = CompositingQuality.HighQuality;
-                            e.Graphics.DrawImage(img, e.PageBounds);
+                            bool pageIsLandscape = e.PageBounds.Width > e.PageBounds.Height;
+                            Image drawImg = img;
+                            bool rotated = false;
+                            if (pageIsLandscape != imgIsLandscape)
+                            {
+                                drawImg = (Image)img.Clone();
+                                drawImg.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                                rotated = true;
+                            }
+                            try
+                            {
+                                e.Graphics.DrawImage(drawImg, e.PageBounds);
+                            }
+                            finally
+                            {
+                                if (rotated) drawImg.Dispose();
+                            }
                             e.HasMorePages = false;
                         };
                         pd.Print();
