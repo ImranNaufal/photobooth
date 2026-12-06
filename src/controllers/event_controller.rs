@@ -696,6 +696,7 @@ impl EventController {
                     w.set_selected_history_index(-1);
                     w.set_event_history_items(slint::ModelRc::default());
                     w.set_history_total_prints(0);
+                    w.set_history_copies_text("1".into());
                     w.set_history_preview_image(slint::Image::default());
                     w.set_history_qr_image(slint::Image::default());
                 }
@@ -911,7 +912,7 @@ impl EventController {
         });
     }
 
-    pub fn handle_reprint_history_item(&self, composite_path: String, is_strip: bool) {
+    pub fn handle_reprint_history_item(&self, composite_path: String, is_strip: bool, copies: i32) {
         if self
             .is_reprinting
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -921,6 +922,7 @@ impl EventController {
             return;
         }
 
+        let safe_copies = copies.clamp(1, 99);
         let is_reprinting = self.is_reprinting.clone();
         let printer_provider = self.printer_provider.clone();
         let session_model = self.session_model.clone();
@@ -937,12 +939,17 @@ impl EventController {
             return;
         }
 
+        let sending_msg = if safe_copies == 1 {
+            "Sending reprint to printer...".to_string()
+        } else {
+            format!("Sending {} reprint copies to printer...", safe_copies)
+        };
         let _ = slint::invoke_from_event_loop({
             let win = window_weak.clone();
             move || {
                 if let Some(w) = win.upgrade() {
                     w.set_is_printing_busy(true);
-                    w.set_status_message("Sending reprint to printer...".into());
+                    w.set_status_message(sending_msg.into());
                 }
             }
         });
@@ -958,14 +965,20 @@ impl EventController {
             let prn_lock = printer_provider.clone();
             let print_res = tokio::task::spawn_blocking(move || {
                 let prn = prn_lock.blocking_read();
-                prn.print_image(&p, is_strip, 1)
+                prn.print_image(&p, is_strip, safe_copies as u8)
             })
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("Reprint task panicked: {}", e)));
 
             let printed_ok = print_res.is_ok();
             let msg = match &print_res {
-                Ok(_) => "Reprint sent to printer!".to_string(),
+                Ok(_) => {
+                    if safe_copies == 1 {
+                        "Reprint sent to printer!".to_string()
+                    } else {
+                        format!("{} reprint copies sent to printer!", safe_copies)
+                    }
+                }
                 Err(e) => format!("Reprint failed: {}", e),
             };
 
@@ -973,7 +986,7 @@ impl EventController {
                 let sm = session_model.clone();
                 let comp_clone = composite_path.clone();
                 tokio::task::spawn_blocking(move || {
-                    if let Err(e) = sm.increment_printed_copies_by_composite(&comp_clone) {
+                    if let Err(e) = sm.add_printed_copies_by_composite(&comp_clone, safe_copies as u32) {
                         error!("Failed to increment reprinted copies in DB: {:?}", e);
                     }
                     sm.global_print_stats()
@@ -995,7 +1008,7 @@ impl EventController {
                         let mut updated: Vec<EventHistoryItem> = model.iter().collect();
                         for item in &mut updated {
                             if item.composite_path.as_str() == comp_for_ui {
-                                item.printed_copies += 1;
+                                item.printed_copies += safe_copies;
                             }
                         }
                         let new_hist_total: i32 = updated.iter().map(|i| i.printed_copies).sum();
@@ -1006,7 +1019,7 @@ impl EventController {
                             w.set_total_prints_all(gs.total_prints_all as i32);
                             w.set_total_prints_today(gs.total_prints_today as i32);
                         }
-                        w.set_active_event_prints(w.get_active_event_prints() + 1);
+                        w.set_active_event_prints(w.get_active_event_prints() + safe_copies);
 
                         let selected_id = w.get_selected_event_id().to_string();
                         if !selected_id.is_empty() {
@@ -1014,7 +1027,7 @@ impl EventController {
                             let mut ev_updated: Vec<EventListItem> = ev_model.iter().collect();
                             for ev in &mut ev_updated {
                                 if ev.id.as_str() == selected_id {
-                                    ev.printed_count += 1;
+                                    ev.printed_count += safe_copies;
                                 }
                             }
                             w.set_event_list(Rc::new(slint::VecModel::from(ev_updated)).into());
@@ -1316,10 +1329,10 @@ mod tests {
         })
         .unwrap();
 
-        ec.handle_reprint_history_item(comp_path.clone(), false);
+        ec.handle_reprint_history_item(comp_path.clone(), false, 3);
         assert!(ec.is_reprinting.load(Ordering::SeqCst));
         // Second rapid tap must be dropped
-        ec.handle_reprint_history_item(comp_path.clone(), false);
+        ec.handle_reprint_history_item(comp_path.clone(), false, 1);
 
         tokio::time::sleep(Duration::from_millis(260)).await;
         assert_eq!(
@@ -1331,8 +1344,8 @@ mod tests {
 
         let updated = sm.get_session("sess-reprint-1").unwrap().unwrap();
         assert_eq!(
-            updated.printed_copies, 1,
-            "Reprint must increment printed_copies in SQLite"
+            updated.printed_copies, 3,
+            "Reprint must add requested copies to printed_copies in SQLite"
         );
         let _ = std::fs::remove_dir_all(&test_dir);
     }
@@ -1346,7 +1359,7 @@ mod tests {
         });
         let (ec, _, _, test_dir) = make_test_event_ctrl(prn, false);
 
-        ec.handle_reprint_history_item("   ".to_string(), false);
+        ec.handle_reprint_history_item("   ".to_string(), false, 2);
         assert!(!ec.is_reprinting.load(Ordering::SeqCst));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_dir_all(&test_dir);

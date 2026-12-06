@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
+import { CopyStepper } from "../components/copy_stepper.slint";
 import { ArrowRightIcon, ImageIcon, QrIcon, PrinterIcon } from "../components/icons.slint";
 
 export component ResultView {
@@ -14,8 +15,9 @@ export component ResultView {
     in property <bool> is_printing_busy: false;
     in property <bool> is_session_transitioning: false;
     in property <bool> auto_print_enabled: true;
+    in-out property <string> copies_text: "1";
 
-    callback print_session();
+    callback print_session(int);
     callback finish_session();
     callback retake_session();
 
@@ -266,19 +268,34 @@ export component ResultView {
                                 }
                             }
 
-                            AnimatedButton {
-                                text: "PRINT PHOTO";
-                                busy_text: "SENDING TO PRINTER...";
-                                width: 100%;
-                                btn_height: 52px;
-                                font_size: 15px;
-                                primary: true;
-                                enabled: !root.is_printing_busy && !root.is_session_transitioning;
-                                busy: root.is_printing_busy;
+                            HorizontalLayout {
+                                spacing: 10px;
 
-                                clicked => {
-                                    if (!root.is_printing_busy && !root.is_session_transitioning) {
-                                        root.print_session();
+                                result_stepper := CopyStepper {
+                                    width: 124px;
+                                    height: 52px;
+                                    value_text <=> root.copies_text;
+                                    enabled: !root.is_printing_busy && !root.is_session_transitioning;
+                                }
+
+                                AnimatedButton {
+                                    text: result_stepper.numeric_val > 1
+                                        ? ("PRINT (" + result_stepper.numeric_val + ")")
+                                        : "PRINT PHOTO";
+                                    busy_text: "SENDING...";
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                    btn_height: 52px;
+                                    font_size: 15px;
+                                    primary: true;
+                                    enabled: !root.is_printing_busy && !root.is_session_transitioning;
+                                    busy: root.is_printing_busy;
+
+                                    clicked => {
+                                        if (!root.is_printing_busy && !root.is_session_transitioning) {
+                                            result_stepper.commit_value();
+                                            root.print_session(result_stepper.numeric_val);
+                                        }
                                     }
                                 }
                             }

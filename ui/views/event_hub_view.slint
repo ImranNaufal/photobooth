@@ -1,6 +1,7 @@
 import { Theme, EventListItem, EventHistoryItem } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
 import { KioskChipButton } from "../components/kiosk_chip_button.slint";
+import { CopyStepper } from "../components/copy_stepper.slint";
 
 export component EventHubView {
     in property <[EventListItem]> event_list: [];
@@ -32,6 +33,7 @@ export component EventHubView {
     // Event History properties
     in property <[EventHistoryItem]> event_history_items: [];
     in-out property <int> selected_history_index: -1;
+    in-out property <string> history_copies_text: "1";
     in property <image> history_preview_image;
     in property <image> history_qr_image;
 
@@ -55,7 +57,7 @@ export component EventHubView {
     callback select_history_session(string, string);
     callback open_event_folder(string);
     callback open_file_in_viewer(string);
-    callback reprint_history_item(string, bool);
+    callback reprint_history_item(string, bool, int);
 
     Rectangle {
         width: 100%;
@@ -923,6 +925,7 @@ export component EventHubView {
                                         mouse-cursor: pointer;
                                         clicked => {
                                             root.selected_history_index = idx;
+                                            root.history_copies_text = "1";
                                             root.select_history_session(item.composite_path, item.share_url);
                                         }
                                     }
@@ -1023,14 +1026,22 @@ export component EventHubView {
                             }
                         }
 
-                        // Action buttons: Edited + Raw 1/2/3 + Reprint
+                        // Action buttons: Copies + Reprint + Edited + Raw 1/2/3
                         HorizontalLayout {
-                            spacing: 10px;
+                            spacing: 8px;
+                            hist_stepper := CopyStepper {
+                                width: 112px;
+                                height: 44px;
+                                value_text <=> root.history_copies_text;
+                                enabled: root.event_history_items[root.selected_history_index].composite_path != "" && !root.is_printing_busy;
+                            }
                             AnimatedButton {
-                                text: "REPRINT EDITED";
+                                text: hist_stepper.numeric_val > 1
+                                    ? ("REPRINT (" + hist_stepper.numeric_val + ")")
+                                    : "REPRINT EDITED";
                                 busy_text: "PRINTING...";
-                                width: 190px;
-                                btn_width: 190px;
+                                width: 156px;
+                                btn_width: 156px;
                                 btn_height: 44px;
                                 font_size: 13px;
                                 primary: true;
@@ -1038,9 +1049,11 @@ export component EventHubView {
                                 busy: root.is_printing_busy;
                                 clicked => {
                                     if (root.event_history_items[root.selected_history_index].composite_path != "" && !root.is_printing_busy) {
+                                        hist_stepper.commit_value();
                                         root.reprint_history_item(
                                             root.event_history_items[root.selected_history_index].composite_path,
-                                            root.event_history_items[root.selected_history_index].is_strip
+                                            root.event_history_items[root.selected_history_index].is_strip,
+                                            hist_stepper.numeric_val
                                         );
                                     }
                                 }

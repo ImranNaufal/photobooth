@@ -882,6 +882,7 @@ impl BoothController {
                                 w.set_status_message("".into());
                                 w.set_auto_print_enabled(false);
                                 w.set_is_printing_busy(false);
+                                w.set_result_copies_text("1".into());
                                 w.set_auto_return_seconds(0);
                             }
                         }
@@ -908,7 +909,7 @@ impl BoothController {
         });
     }
 
-    pub fn handle_print_current(&self) {
+    pub fn handle_print_current(&self, copies: i32) {
         if self
             .is_printing_busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -918,6 +919,7 @@ impl BoothController {
             return;
         }
 
+        let safe_copies = copies.clamp(1, 99) as u8;
         let active_session = self.active_session.clone();
         let print_controller = self.print_controller.clone();
         let window_weak = self.window.clone();
@@ -935,25 +937,41 @@ impl BoothController {
             };
 
             if let Some(data) = session_data {
+                let sending_msg = if safe_copies == 1 {
+                    "Sending photo to printer...".to_string()
+                } else {
+                    format!("Sending {} copies to printer...", safe_copies)
+                };
                 let _ = slint::invoke_from_event_loop({
                     let window_weak = window_weak.clone();
                     move || {
                         if let Some(w) = window_weak.upgrade() {
                             w.set_is_printing_busy(true);
                             if w.get_current_state() == AppState::Result {
-                                w.set_status_message("Sending photo to printer...".into());
+                                w.set_status_message(sending_msg.into());
                             }
                         }
                     }
                 });
 
                 let res = print_controller
-                    .print_session(data.session_id, data.composite_path, data.is_strip_2x6, 1)
+                    .print_session(
+                        data.session_id,
+                        data.composite_path,
+                        data.is_strip_2x6,
+                        safe_copies,
+                    )
                     .await;
 
                 let is_ok = res.is_ok();
                 let msg = match &res {
-                    Ok(_) => "Print sent to printer!".to_string(),
+                    Ok(_) => {
+                        if safe_copies == 1 {
+                            "Print sent to printer!".to_string()
+                        } else {
+                            format!("{} copies sent to printer!", safe_copies)
+                        }
+                    }
                     Err(e) => {
                         error!("Print error: {:?}", e);
                         format!("Print failed: {}", e)
@@ -1390,7 +1408,7 @@ mod tests {
     #[tokio::test]
     async fn test_print_current_without_active_session_resets_busy() {
         let (bc, _, test_dir) = make_test_booth(TemplateConfig::default_templates());
-        bc.handle_print_current();
+        bc.handle_print_current(1);
         assert!(bc.is_printing_busy.load(Ordering::SeqCst));
 
         tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1419,10 +1437,10 @@ mod tests {
             });
         }
 
-        bc.handle_print_current();
+        bc.handle_print_current(1);
         assert!(bc.is_printing_busy.load(Ordering::SeqCst));
         // Second tap while printing is in-flight must be ignored
-        bc.handle_print_current();
+        bc.handle_print_current(1);
 
         for _ in 0..80 {
             if !bc.is_printing_busy.load(Ordering::SeqCst) {

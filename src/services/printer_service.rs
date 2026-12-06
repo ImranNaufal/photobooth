@@ -195,11 +195,11 @@ impl PrinterProvider for DnpRx1hsPrinter {
         );
 
         let clean_path = abs_path.to_string_lossy().replace('/', "\\");
-        let num_copies = copies.max(1);
+        let num_copies = copies.clamp(1, 99);
 
         // Fast path: dispatch through already-warm CanonBridge .NET process (checks WorkOffline BEFORE spooling)
         if let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(20 + num_copies as u64 * 2))
             .build()
         {
             if let Ok(resp) = client

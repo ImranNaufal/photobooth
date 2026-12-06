@@ -97,6 +97,8 @@ export component AppWindow inherits Window {
     // Event History properties
     in-out property <[EventHistoryItem]> event_history_items: [];
     in-out property <int> selected_history_index: -1;
+    in-out property <string> result_copies_text: "1";
+    in-out property <string> history_copies_text: "1";
     in-out property <image> history_preview_image;
     in-out property <image> history_qr_image;
 
@@ -115,7 +117,7 @@ export component AppWindow inherits Window {
     // Public Callbacks required by PRD
     callback start_session();
     callback cancel_session();
-    callback print_current_session();
+    callback print_current_session(int);
     callback finish_session();
     callback retake_session();
     callback admin_unlock(string);
@@ -151,7 +153,7 @@ export component AppWindow inherits Window {
     callback select_history_session(string, string);
     callback open_event_folder(string);
     callback open_file_in_viewer(string);
-    callback reprint_history_item(string, bool);
+    callback reprint_history_item(string, bool, int);
 
     // View Routing
     if root.current_state == AppState.EventHub : EventHubView {
@@ -188,6 +190,7 @@ export component AppWindow inherits Window {
         search_query <=> root.event_search_query;
         event_history_items: root.event_history_items;
         selected_history_index <=> root.selected_history_index;
+        history_copies_text <=> root.history_copies_text;
         history_preview_image: root.history_preview_image;
         history_qr_image: root.history_qr_image;
 
@@ -241,9 +244,9 @@ export component AppWindow inherits Window {
         open_file_in_viewer(p) => {
             root.open_file_in_viewer(p);
         }
-        reprint_history_item(p, is_strip) => {
+        reprint_history_item(p, is_strip, copies) => {
             root.is_printing_busy = true;
-            root.reprint_history_item(p, is_strip);
+            root.reprint_history_item(p, is_strip, copies);
         }
     }
 
@@ -299,10 +302,11 @@ export component AppWindow inherits Window {
         is_printing_busy: root.is_printing_busy;
         is_session_transitioning: root.is_session_transitioning;
         auto_print_enabled: root.auto_print_enabled;
+        copies_text <=> root.result_copies_text;
 
-        print_session => {
+        print_session(copies) => {
             root.is_printing_busy = true;
-            root.print_current_session();
+            root.print_current_session(copies);
         }
         finish_session => {
             root.is_session_transitioning = true;

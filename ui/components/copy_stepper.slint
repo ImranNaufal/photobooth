@@ -1,0 +1,94 @@
+import { Theme } from "../theme.slint";
+import { KioskChipButton } from "kiosk_chip_button.slint";
+
+export component CopyStepper {
+    in-out property <string> value_text: "1";
+    in property <bool> enabled: true;
+    in property <int> min_val: 1;
+    in property <int> max_val: 99;
+    out property <int> numeric_val: root.value_text.is-float()
+        ? clamp(round(root.value_text.to-float()), root.min_val, root.max_val)
+        : root.min_val;
+
+    public function commit_value() {
+        root.value_text = "" + root.numeric_val;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.radius_md;
+        background: #0f172a;
+        border-width: 1px;
+        border-color: ti_copies.has-focus ? Theme.primary : Theme.border_highlight;
+        opacity: root.enabled ? 1.0 : 0.55;
+
+        HorizontalLayout {
+            padding: 4px;
+            spacing: 4px;
+
+            KioskChipButton {
+                width: 34px;
+                height: 100%;
+                radius: Theme.radius_sm;
+                text: "-";
+                font_size: 18px;
+                font_weight: 800;
+                enabled: root.enabled && root.numeric_val > root.min_val;
+                bg: Theme.surface;
+                hover_bg: #253349;
+                pressed_bg: #3b4b63;
+                border_w: 0px;
+                clicked => {
+                    root.value_text = "" + max(root.min_val, root.numeric_val - 1);
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 100%;
+                border-radius: Theme.radius_sm;
+                background: ti_copies.has-focus ? rgba(99, 102, 241, 0.14) : transparent;
+
+                ti_copies := TextInput {
+                    width: 100%;
+                    height: 100%;
+                    text <=> root.value_text;
+                    input-type: number;
+                    enabled: root.enabled;
+                    single-line: true;
+                    color: Theme.text_primary;
+                    font-size: 16px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accepted => {
+                        root.commit_value();
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.commit_value();
+                        }
+                    }
+                }
+            }
+
+            KioskChipButton {
+                width: 34px;
+                height: 100%;
+                radius: Theme.radius_sm;
+                text: "+";
+                font_size: 18px;
+                font_weight: 800;
+                enabled: root.enabled && root.numeric_val < root.max_val;
+                bg: Theme.surface;
+                hover_bg: #253349;
+                pressed_bg: #3b4b63;
+                border_w: 0px;
+                clicked => {
+                    root.value_text = "" + min(root.max_val, root.numeric_val + 1);
+                }
+            }
+        }
+    }
+}

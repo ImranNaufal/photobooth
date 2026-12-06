@@ -169,8 +169,8 @@ fn main() -> anyhow::Result<()> {
 
     {
         let bc = booth_controller.clone();
-        window.on_print_current_session(move || {
-            bc.handle_print_current();
+        window.on_print_current_session(move |copies| {
+            bc.handle_print_current(copies);
         });
     }
 
@@ -412,8 +412,8 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let ec = event_controller.clone();
-        window.on_reprint_history_item(move |p, is_strip| {
-            ec.handle_reprint_history_item(p.to_string(), is_strip);
+        window.on_reprint_history_item(move |p, is_strip, copies| {
+            ec.handle_reprint_history_item(p.to_string(), is_strip, copies);
         });
     }
 

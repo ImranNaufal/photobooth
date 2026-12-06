@@ -90,30 +90,42 @@ impl SessionModel {
         Ok(())
     }
 
-    pub fn increment_printed_copies(&self, id: &str) -> anyhow::Result<()> {
+    pub fn add_printed_copies(&self, id: &str, copies: u32) -> anyhow::Result<()> {
+        let amount = copies.max(1);
         let conn = self
             .conn
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
         conn.execute(
-            "UPDATE sessions SET printed_copies = printed_copies + 1 WHERE id = ?1",
-            params![id],
+            "UPDATE sessions SET printed_copies = printed_copies + ?1 WHERE id = ?2",
+            params![amount, id],
         )?;
-        info!("Incremented printed copies for session: {}", id);
+        info!("Added {} printed copy(s) for session: {}", amount, id);
         Ok(())
     }
 
-    pub fn increment_printed_copies_by_composite(&self, composite_path: &str) -> anyhow::Result<()> {
+    #[allow(dead_code)]
+    pub fn increment_printed_copies(&self, id: &str) -> anyhow::Result<()> {
+        self.add_printed_copies(id, 1)
+    }
+
+    pub fn add_printed_copies_by_composite(&self, composite_path: &str, copies: u32) -> anyhow::Result<()> {
+        let amount = copies.max(1);
         let conn = self
             .conn
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
         conn.execute(
-            "UPDATE sessions SET printed_copies = printed_copies + 1 WHERE composite_path = ?1",
-            params![composite_path],
+            "UPDATE sessions SET printed_copies = printed_copies + ?1 WHERE composite_path = ?2",
+            params![amount, composite_path],
         )?;
-        info!("Incremented printed copies for composite: {}", composite_path);
+        info!("Added {} printed copy(s) for composite: {}", amount, composite_path);
         Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn increment_printed_copies_by_composite(&self, composite_path: &str) -> anyhow::Result<()> {
+        self.add_printed_copies_by_composite(composite_path, 1)
     }
 
     #[allow(dead_code)]
@@ -320,5 +332,10 @@ mod tests {
                 total_prints_today: 3,
             }
         );
+
+        model.add_printed_copies("s2", 4).unwrap();
+        model.add_printed_copies_by_composite("output/s4.jpg", 3).unwrap();
+        assert_eq!(model.count_event_stats("ev-a"), (3, 9));
+        assert_eq!(model.count_event_stats("ev-b"), (1, 4));
     }
 }

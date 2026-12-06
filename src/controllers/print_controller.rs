@@ -32,26 +32,29 @@ impl PrintController {
         is_strip_2x6: bool,
         copies: u8,
     ) -> anyhow::Result<()> {
+        let safe_copies = copies.clamp(1, 99);
         info!(
-            "Dispatching print for session {} to active printer provider",
-            session_id
+            "Dispatching {} print copy(s) for session {} to active printer provider",
+            safe_copies, session_id
         );
 
         let printer_lock = self.printer_provider.clone();
         let path_clone = image_path.clone();
         tokio::task::spawn_blocking(move || {
             let provider = printer_lock.blocking_read();
-            provider.print_image(&path_clone, is_strip_2x6, copies)
+            provider.print_image(&path_clone, is_strip_2x6, safe_copies)
         })
         .await
         .map_err(|e| anyhow::anyhow!("Print task panicked: {}", e))??;
 
         let session_model = self.session_model.clone();
-        match tokio::task::spawn_blocking(move || session_model.increment_printed_copies(&session_id))
-            .await
+        match tokio::task::spawn_blocking(move || {
+            session_model.add_printed_copies(&session_id, safe_copies as u32)
+        })
+        .await
         {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => error!("Failed to increment printed copies in DB: {:?}", e),
+            Ok(Err(e)) => error!("Failed to update printed copies in DB: {:?}", e),
             Err(e) => error!("Failed to join DB increment task: {:?}", e),
         }
 
