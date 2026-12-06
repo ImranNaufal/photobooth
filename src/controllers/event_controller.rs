@@ -6,6 +6,7 @@ use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
 use crate::controllers::AdminController;
+use crate::models::session_model::PrintStatsSummary;
 use crate::models::{AppConfig, EventConfig, SessionModel, TemplateConfig, EVENTS_FILE_PATH};
 use crate::services::{CameraProvider, PrinterProvider, QrService, WebService};
 use crate::{AppState, AppWindow, EventHistoryItem, EventListItem};
@@ -118,6 +119,23 @@ impl EventController {
         }
     }
 
+    fn collect_print_stats(sm: &SessionModel, event_id: &str) -> (PrintStatsSummary, i32, i32) {
+        let global = sm.global_print_stats();
+        let (ev_sessions, ev_prints) = if event_id.is_empty() {
+            (0, 0)
+        } else {
+            sm.count_event_stats(event_id)
+        };
+        (global, ev_sessions as i32, ev_prints as i32)
+    }
+
+    fn apply_print_stats(w: &AppWindow, global: PrintStatsSummary, ev_sessions: i32, ev_prints: i32) {
+        w.set_total_prints_all(global.total_prints_all as i32);
+        w.set_total_prints_today(global.total_prints_today as i32);
+        w.set_active_event_sessions(ev_sessions);
+        w.set_active_event_prints(ev_prints);
+    }
+
     fn build_filtered_page(
         ev_list: &[EventConfig],
         tmpl_list: &[TemplateConfig],
@@ -147,7 +165,7 @@ impl EventController {
         let items = filtered[start..end]
             .iter()
             .map(|ev| {
-                let count = session_model.count_by_event(&ev.id) as i32;
+                let (session_count, printed_count) = session_model.count_event_stats(&ev.id);
                 let tmpl_name = tmpl_list
                     .iter()
                     .find(|t| t.id == ev.active_template_id)
@@ -162,7 +180,8 @@ impl EventController {
                     orientation: ev.orientation.clone().into(),
                     template_name: tmpl_name.into(),
                     template_count: ev.effective_template_ids().len() as i32,
-                    session_count: count,
+                    session_count: session_count as i32,
+                    printed_count: printed_count as i32,
                     created_date: short_date.into(),
                     archived: ev.archived,
                 }
@@ -289,16 +308,19 @@ impl EventController {
             let ev_list_bg = ev_list;
             let tmpl_list_bg = tmpl_list;
             let sm_bg = session_model.clone();
-            let (ui_items, actual_page, total_pages, total_count) =
+            let active_id_for_stats = active_id.clone();
+            let (ui_items, actual_page, total_pages, total_count, global_stats, active_shots, active_prints) =
                 tokio::task::spawn_blocking(move || {
-                    Self::build_filtered_page(
+                    let (items, pg, tp, tc) = Self::build_filtered_page(
                         &ev_list_bg,
                         &tmpl_list_bg,
                         &sm_bg,
                         &query,
                         show_archived,
                         req_page,
-                    )
+                    );
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &active_id_for_stats);
+                    (items, pg, tp, tc, g, s, p)
                 })
                 .await
                 .unwrap_or_default();
@@ -311,6 +333,7 @@ impl EventController {
                     w.set_event_page(actual_page);
                     w.set_event_total_pages(total_pages);
                     w.set_event_total_filtered(total_count);
+                    Self::apply_print_stats(&w, global_stats, active_shots, active_prints);
                     w.set_selected_event_id(active_id.into());
                     if let Some(ev) = active_ev {
                         w.set_active_event_name(ev.name.into());
@@ -417,9 +440,13 @@ impl EventController {
             let ev_list = events_lock.read().await.clone();
             let tmpl_list = templates_lock.read().await.clone();
             let sm_bg = session_model.clone();
-            let (ui_items, actual_page, total_pages, total_count) =
+            let new_id_for_stats = new_id.clone();
+            let (ui_items, actual_page, total_pages, total_count, global_stats, active_shots, active_prints) =
                 tokio::task::spawn_blocking(move || {
-                    Self::build_filtered_page(&ev_list, &tmpl_list, &sm_bg, "", false, 0)
+                    let (items, pg, tp, tc) =
+                        Self::build_filtered_page(&ev_list, &tmpl_list, &sm_bg, "", false, 0);
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &new_id_for_stats);
+                    (items, pg, tp, tc, g, s, p)
                 })
                 .await
                 .unwrap_or_default();
@@ -432,6 +459,7 @@ impl EventController {
                     w.set_event_page(actual_page);
                     w.set_event_total_pages(total_pages);
                     w.set_event_total_filtered(total_count);
+                    Self::apply_print_stats(&w, global_stats, active_shots, active_prints);
                     w.set_selected_event_id(new_id.into());
                     w.set_active_event_name(new_ev.name.into());
                     w.set_active_event_folder(new_ev.folder_name.into());
@@ -460,6 +488,7 @@ impl EventController {
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
+        let session_model = self.session_model.clone();
         let window_weak = self.window.clone();
 
         tokio::spawn(async move {
@@ -475,7 +504,14 @@ impl EventController {
                     cfg.active_template_id = ev.active_template_id.clone();
                     cfg.clone()
                 };
-                let _ = tokio::task::spawn_blocking(move || cfg_snapshot.save()).await;
+                let ev_id_stats = ev.id.clone();
+                let (global_stats, active_shots, active_prints) =
+                    tokio::task::spawn_blocking(move || {
+                        let _ = cfg_snapshot.save();
+                        Self::collect_print_stats(&session_model, &ev_id_stats)
+                    })
+                    .await
+                    .unwrap_or_default();
 
                 let win_for_tmpls = window_weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -487,6 +523,7 @@ impl EventController {
                         w.set_active_orientation(ev.orientation.into());
                         w.set_active_template_id(ev.active_template_id.into());
                         w.set_active_event_archived(ev.archived);
+                        Self::apply_print_stats(&w, global_stats, active_shots, active_prints);
                     }
                 });
                 AdminController::sync_event_templates_ui(
@@ -658,6 +695,7 @@ impl EventController {
                 if let Some(w) = win.upgrade() {
                     w.set_selected_history_index(-1);
                     w.set_event_history_items(slint::ModelRc::default());
+                    w.set_history_total_prints(0);
                     w.set_history_preview_image(slint::Image::default());
                     w.set_history_qr_image(slint::Image::default());
                 }
@@ -714,6 +752,7 @@ impl EventController {
             let first_comp = items.first().map(|i| i.composite_path.to_string());
             let first_url = items.first().map(|i| i.share_url.to_string());
 
+            let history_total_prints: i32 = items.iter().map(|i| i.printed_copies).sum();
             let has_items = !items.is_empty();
             let win_for_preview = window_weak.clone();
             let load_seq_check = history_load_seq.clone();
@@ -723,6 +762,7 @@ impl EventController {
                 }
                 if let Some(w) = window_weak.upgrade() {
                     w.set_event_history_items(Rc::new(slint::VecModel::from(items)).into());
+                    w.set_history_total_prints(history_total_prints);
                     w.set_selected_history_index(if has_items { 0 } else { -1 });
                     if !has_items {
                         w.set_history_preview_image(slint::Image::default());
@@ -929,16 +969,20 @@ impl EventController {
                 Err(e) => format!("Reprint failed: {}", e),
             };
 
-            if printed_ok {
+            let global_stats_opt = if printed_ok {
                 let sm = session_model.clone();
                 let comp_clone = composite_path.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     if let Err(e) = sm.increment_printed_copies_by_composite(&comp_clone) {
                         error!("Failed to increment reprinted copies in DB: {:?}", e);
                     }
+                    sm.global_print_stats()
                 })
-                .await;
-            }
+                .await
+                .ok()
+            } else {
+                None
+            };
 
             drop(_guard);
             let comp_for_ui = composite_path.clone();
@@ -954,7 +998,27 @@ impl EventController {
                                 item.printed_copies += 1;
                             }
                         }
+                        let new_hist_total: i32 = updated.iter().map(|i| i.printed_copies).sum();
                         w.set_event_history_items(Rc::new(slint::VecModel::from(updated)).into());
+                        w.set_history_total_prints(new_hist_total);
+
+                        if let Some(gs) = global_stats_opt {
+                            w.set_total_prints_all(gs.total_prints_all as i32);
+                            w.set_total_prints_today(gs.total_prints_today as i32);
+                        }
+                        w.set_active_event_prints(w.get_active_event_prints() + 1);
+
+                        let selected_id = w.get_selected_event_id().to_string();
+                        if !selected_id.is_empty() {
+                            let ev_model = w.get_event_list();
+                            let mut ev_updated: Vec<EventListItem> = ev_model.iter().collect();
+                            for ev in &mut ev_updated {
+                                if ev.id.as_str() == selected_id {
+                                    ev.printed_count += 1;
+                                }
+                            }
+                            w.set_event_list(Rc::new(slint::VecModel::from(ev_updated)).into());
+                        }
                     }
                 }
             });
@@ -1091,16 +1155,19 @@ impl EventController {
             let show_archived = *fa.read().await;
             let req_page = *fp.read().await;
             let sm_bg = session_model.clone();
-            let (ui_items, actual_page, total_pages, total_count) =
+            let next_id_stats = next_active.as_ref().map(|e| e.id.clone()).unwrap_or_default();
+            let (ui_items, actual_page, total_pages, total_count, global_stats, active_shots, active_prints) =
                 tokio::task::spawn_blocking(move || {
-                    Self::build_filtered_page(
+                    let (items, pg, tp, tc) = Self::build_filtered_page(
                         &ev_list,
                         &tmpl_list,
                         &sm_bg,
                         &query,
                         show_archived,
                         req_page,
-                    )
+                    );
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &next_id_stats);
+                    (items, pg, tp, tc, g, s, p)
                 })
                 .await
                 .unwrap_or_default();
@@ -1112,6 +1179,7 @@ impl EventController {
                     w.set_event_page(actual_page);
                     w.set_event_total_pages(total_pages);
                     w.set_event_total_filtered(total_count);
+                    Self::apply_print_stats(&w, global_stats, active_shots, active_prints);
                     if let Some(ev) = next_active {
                         w.set_selected_event_id(ev.id.into());
                         w.set_active_event_name(ev.name.into());

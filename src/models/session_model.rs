@@ -1,8 +1,15 @@
+use chrono::{DateTime, Local, NaiveDate};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::info;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrintStatsSummary {
+    pub total_prints_all: u32,
+    pub total_prints_today: u32,
+}
 
 pub const DEFAULT_DB_PATH: &str = "booth_sessions.db";
 
@@ -151,16 +158,50 @@ impl SessionModel {
         }
     }
 
-    pub fn count_by_event(&self, event_id: &str) -> u32 {
+    /// Returns `(session_count, print_count)` for an event in a single SQLite pass.
+    pub fn count_event_stats(&self, event_id: &str) -> (u32, u32) {
         let Ok(conn) = self.conn.lock() else {
-            return 0;
+            return (0, 0);
         };
         conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE event_id = ?1",
+            "SELECT COUNT(*), COALESCE(SUM(printed_copies), 0) FROM sessions WHERE event_id = ?1",
             params![event_id],
-            |row| row.get::<_, u32>(0),
+            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?)),
         )
-        .unwrap_or(0)
+        .unwrap_or((0, 0))
+    }
+
+    /// Returns global print sheet totals (`all-time` and `today_local` in local time).
+    pub fn global_print_stats_for_date(&self, today_local: NaiveDate) -> PrintStatsSummary {
+        let Ok(conn) = self.conn.lock() else {
+            return PrintStatsSummary::default();
+        };
+        let Ok(mut stmt) =
+            conn.prepare("SELECT created_at, printed_copies FROM sessions WHERE printed_copies > 0")
+        else {
+            return PrintStatsSummary::default();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+        }) else {
+            return PrintStatsSummary::default();
+        };
+
+        let mut summary = PrintStatsSummary::default();
+        for row in rows.flatten() {
+            let (created_at, copies) = row;
+            summary.total_prints_all = summary.total_prints_all.saturating_add(copies);
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&created_at) {
+                if dt.with_timezone(&Local).date_naive() == today_local {
+                    summary.total_prints_today = summary.total_prints_today.saturating_add(copies);
+                }
+            }
+        }
+        summary
+    }
+
+    pub fn global_print_stats(&self) -> PrintStatsSummary {
+        self.global_print_stats_for_date(Local::now().date_naive())
     }
 
     pub fn list_by_event(&self, event_id: &str) -> anyhow::Result<Vec<PhotoSession>> {
@@ -222,5 +263,62 @@ impl SessionModel {
             results.push(s?);
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn make_session(id: &str, created_at: &str, event_id: &str, printed_copies: u32) -> PhotoSession {
+        PhotoSession {
+            id: id.to_string(),
+            created_at: created_at.to_string(),
+            template_id: "tmpl-1".to_string(),
+            composite_path: format!("output/{}.jpg", id),
+            share_url: format!("http://localhost/{}", id),
+            upload_status: "PENDING".to_string(),
+            printed_copies,
+            event_id: event_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_count_event_stats_and_global_print_stats() {
+        let conn = Connection::open_in_memory().unwrap();
+        let model = SessionModel {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        model.init_db().unwrap();
+
+        let today_local = Local.with_ymd_and_hms(2026, 12, 6, 14, 30, 0).unwrap();
+        let yesterday_local = Local.with_ymd_and_hms(2026, 12, 5, 22, 0, 0).unwrap();
+
+        model
+            .create_session(&make_session("s1", &today_local.to_rfc3339(), "ev-a", 2))
+            .unwrap();
+        model
+            .create_session(&make_session("s2", &today_local.to_rfc3339(), "ev-a", 0))
+            .unwrap();
+        model
+            .create_session(&make_session("s3", &yesterday_local.to_rfc3339(), "ev-a", 3))
+            .unwrap();
+        model
+            .create_session(&make_session("s4", &today_local.to_rfc3339(), "ev-b", 1))
+            .unwrap();
+
+        assert_eq!(model.count_event_stats("ev-a"), (3, 5));
+        assert_eq!(model.count_event_stats("ev-b"), (1, 1));
+        assert_eq!(model.count_event_stats("missing"), (0, 0));
+
+        let stats = model.global_print_stats_for_date(today_local.date_naive());
+        assert_eq!(
+            stats,
+            PrintStatsSummary {
+                total_prints_all: 6,
+                total_prints_today: 3,
+            }
+        );
     }
 }

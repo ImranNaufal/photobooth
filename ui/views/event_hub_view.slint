@@ -16,6 +16,11 @@ export component EventHubView {
     in property <int> event_page: 0;
     in property <int> event_total_pages: 1;
     in property <int> event_total_filtered: 0;
+    in property <int> total_prints_all: 0;
+    in property <int> total_prints_today: 0;
+    in property <int> active_event_sessions: 0;
+    in property <int> active_event_prints: 0;
+    in property <int> history_total_prints: 0;
     in-out property <bool> hw_warning_visible: false;
     in property <bool> hw_camera_ok: true;
     in property <string> hw_camera_text: "";
@@ -107,6 +112,39 @@ export component EventHubView {
 
                 HorizontalLayout {
                     spacing: 10px;
+                    if !root.show_history : Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius_pill;
+                        background: #0f172a;
+                        border-width: 1px;
+                        border-color: rgba(245, 158, 11, 0.45);
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 10px;
+                            Text {
+                                text: "Today: " + root.total_prints_today + (root.total_prints_today == 1 ? " print" : " prints");
+                                color: #34d399;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "•";
+                                color: Theme.text_muted;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: "Total: " + root.total_prints_all + (root.total_prints_all == 1 ? " print" : " prints");
+                                color: #fbbf24;
+                                font-size: 13px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
                     if root.show_history : KioskChipButton {
                         width: 104px;
                         height: 40px;
@@ -331,9 +369,11 @@ export component EventHubView {
                                 HorizontalLayout {
                                     padding-left: 16px;
                                     padding-right: 16px;
+                                    spacing: 10px;
                                     alignment: space-between;
 
                                     VerticalLayout {
+                                        horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 4px;
                                         Text {
@@ -341,16 +381,18 @@ export component EventHubView {
                                             color: Theme.text_primary;
                                             font-size: 16px;
                                             font-weight: 700;
+                                            overflow: elide;
                                         }
                                         Text {
                                             text: "output/events/" + ev.folder_name;
                                             color: Theme.text_muted;
                                             font-size: 12px;
+                                            overflow: elide;
                                         }
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 8px;
+                                        spacing: 6px;
                                         alignment: center;
 
                                         Rectangle {
@@ -382,6 +424,23 @@ export component EventHubView {
                                                     color: #34d399;
                                                     font-size: 11px;
                                                     font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 28px;
+                                            border-radius: Theme.radius_pill;
+                                            background: rgba(245, 158, 11, 0.18);
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                Text {
+                                                    text: ev.printed_count == 1 ? "1 print" : (ev.printed_count + " prints");
+                                                    color: #fbbf24;
+                                                    font-size: 11px;
+                                                    font-weight: 800;
                                                     vertical-alignment: center;
                                                 }
                                             }
@@ -502,6 +561,43 @@ export component EventHubView {
                                 color: Theme.text_secondary;
                                 font-size: 12px;
                                 wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: Theme.radius_pill;
+                                    background: rgba(16, 185, 129, 0.15);
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.active_event_sessions == 1 ? "1 shot" : (root.active_event_sessions + " shots");
+                                            color: #34d399;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: Theme.radius_pill;
+                                    background: rgba(245, 158, 11, 0.18);
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.active_event_prints == 1 ? "1 print" : (root.active_event_prints + " prints");
+                                            color: #fbbf24;
+                                            font-size: 11px;
+                                            font-weight: 800;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
 
                             AnimatedButton {
@@ -770,7 +866,7 @@ export component EventHubView {
                         HorizontalLayout {
                             alignment: space-between;
                             Text {
-                                text: "SESSIONS (" + root.event_history_items.length + ")";
+                                text: "SESSIONS (" + root.event_history_items.length + ")  •  " + root.history_total_prints + (root.history_total_prints == 1 ? " print" : " prints");
                                 color: #818cf8;
                                 font-size: 13px;
                                 font-weight: 800;

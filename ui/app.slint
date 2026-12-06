@@ -80,6 +80,11 @@ export component AppWindow inherits Window {
     in-out property <int> event_page: 0;
     in-out property <int> event_total_pages: 1;
     in-out property <int> event_total_filtered: 0;
+    in-out property <int> total_prints_all: 0;
+    in-out property <int> total_prints_today: 0;
+    in-out property <int> active_event_sessions: 0;
+    in-out property <int> active_event_prints: 0;
+    in-out property <int> history_total_prints: 0;
     in-out property <bool> hw_warning_visible: false;
     in-out property <bool> hw_camera_ok: true;
     in-out property <string> hw_camera_text: "";
@@ -163,6 +168,11 @@ export component AppWindow inherits Window {
         event_page: root.event_page;
         event_total_pages: root.event_total_pages;
         event_total_filtered: root.event_total_filtered;
+        total_prints_all: root.total_prints_all;
+        total_prints_today: root.total_prints_today;
+        active_event_sessions: root.active_event_sessions;
+        active_event_prints: root.active_event_prints;
+        history_total_prints: root.history_total_prints;
         hw_warning_visible <=> root.hw_warning_visible;
         hw_camera_ok: root.hw_camera_ok;
         hw_camera_text: root.hw_camera_text;
