@@ -1226,8 +1226,11 @@ namespace CanonBridge
                         devBytes = conv.ConvertPrintTicketToDevMode(res.ValidatedPrintTicket, BaseDevModeType.UserDefault);
                     }
 
+                    int tfsmOff = PatchDnpTfsmCutterFlag(devBytes, isStrip);
                     Log("Built DNP DEVMODE '" + printerName + "' (strip=" + isStrip + "): Media=" + (mediaOptionName ?? "default")
-                        + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName + " bytes=" + devBytes.Length);
+                        + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName
+                        + " TFSM=" + (tfsmOff >= 0 ? (tfsmOff + ":word30=" + (isStrip ? 1 : 0)) : "missing")
+                        + " bytes=" + devBytes.Length);
                     return devBytes;
                 }
             }
@@ -1236,6 +1239,25 @@ namespace CanonBridge
                 Log("PrintTicket fallback (" + printerName + "): " + ex.Message);
                 return null;
             }
+        }
+
+        // PrintTicketConverter leaves the DNP private TFSM OEM struct (124 bytes, magic "TFSM" at +4)
+        // untouched while DSRX1RN.DLL reads TFSM+0x78 (word[30]) to set .PRN header flag 0x10
+        // which CSJCYLM.DLL translates into the hardware CUTTER command for 2-inch cut.
+        private static int PatchDnpTfsmCutterFlag(byte[] devBytes, bool cut2Inch)
+        {
+            if (devBytes == null || devBytes.Length < 220 + 124) return -1;
+            for (int i = 220; i <= devBytes.Length - 124; i++)
+            {
+                if (devBytes[i] == 0x7C && devBytes[i + 1] == 0x00 && devBytes[i + 2] == 0x00 && devBytes[i + 3] == 0x00 &&
+                    devBytes[i + 4] == 0x54 && devBytes[i + 5] == 0x46 && devBytes[i + 6] == 0x53 && devBytes[i + 7] == 0x4D)
+                {
+                    int cutVal = cut2Inch ? 1 : 0;
+                    Buffer.BlockCopy(BitConverter.GetBytes(cutVal), 0, devBytes, i + 120, 4);
+                    return i;
+                }
+            }
+            return -1;
         }
 
         private static string FindCapabilityOptionName(XmlDocument capDoc, string featureSuffix, string wantedDisplay)
