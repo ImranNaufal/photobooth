@@ -87,6 +87,7 @@ export component AppWindow inherits Window {
     in-out property <string> hw_printer_text: "";
     in-out property <int> selected_template_box: 0;
     in-out property <bool> admin_show_template_editor: false;
+    in-out property <bool> admin_show_live_camera: false;
 
     // Event History properties
     in-out property <[EventHistoryItem]> event_history_items: [];
@@ -321,6 +322,8 @@ export component AppWindow inherits Window {
         event_templates: root.event_templates;
         selected_template_box <=> root.selected_template_box;
         show_template_editor <=> root.admin_show_template_editor;
+        live_view_image: root.live_view_image;
+        show_live_camera <=> root.admin_show_live_camera;
         printer_name: root.printer_name;
         countdown_sec: root.countdown_seconds_setting;
         allow_guest_layout_choice: root.allow_guest_layout_choice;
@@ -407,6 +410,7 @@ export component AppWindow inherits Window {
             root.apply_update();
         }
         save_and_close => {
+            root.admin_show_live_camera = false;
             root.is_saving_settings = true;
             root.save_settings(
                 root.is_hardware_mode,
@@ -418,6 +422,7 @@ export component AppWindow inherits Window {
             );
         }
         close_admin => {
+            root.admin_show_live_camera = false;
             root.return_to_event_hub();
         }
     }

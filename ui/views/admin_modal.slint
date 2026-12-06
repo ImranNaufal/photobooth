@@ -38,6 +38,8 @@ export component AdminModal {
     in property <bool> is_deleting_template: false;
 
     in-out property <bool> show_template_editor: false;
+    in property <image> live_view_image;
+    in-out property <bool> show_live_camera: false;
     property <int> tmpl_page: 0;
     property <int> tmpl_total_pages: max(1, ceil(root.event_templates.length / 3));
     property <int> safe_tmpl_page: min(root.tmpl_page, max(0, root.tmpl_total_pages - 1));
@@ -284,7 +286,7 @@ export component AdminModal {
         }
 
         // View 2A: Unlocked - Hardware & Settings Configuration Panel
-        if root.is_unlocked && !root.show_template_editor : VerticalLayout {
+        if root.is_unlocked && !root.show_template_editor && !root.show_live_camera : VerticalLayout {
             y: 126px;
             width: 840px;
             x: (parent.width - self.width) / 2;
@@ -463,6 +465,21 @@ export component AdminModal {
                             width: 122px;
                             height: 36px;
                             radius: Theme.radius_pill;
+                            text: "Live Camera";
+                            font_size: 12px;
+                            font_weight: 700;
+                            bg: #0284c7;
+                            hover_bg: #0369a1;
+                            pressed_bg: #075985;
+                            border_col: #38bdf8;
+                            text_col: #ffffff;
+                            clicked => { root.show_live_camera = true; }
+                        }
+
+                        KioskChipButton {
+                            width: 122px;
+                            height: 36px;
+                            radius: Theme.radius_pill;
                             text: "Test Camera";
                             busy_text: "Testing...";
                             font_size: 12px;
@@ -626,6 +643,93 @@ export component AdminModal {
                     enabled: !root.is_saving_settings;
 
                     clicked => { root.close_admin(); }
+                }
+            }
+        }
+
+        // View 2D: Live Camera Monitor (watch Canon EOS 700D live feed & print output)
+        if root.is_unlocked && root.show_live_camera : VerticalLayout {
+            y: 112px;
+            width: parent.width - 64px;
+            height: parent.height - 136px;
+            x: 32px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 44px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        y: 17px;
+                        border-radius: 5px;
+                        background: #22c55e;
+                    }
+                    Text {
+                        text: "Live Camera Monitor (Un-mirrored)";
+                        color: Theme.text_primary;
+                        font-size: 18px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    KioskChipButton {
+                        width: 140px;
+                        height: 38px;
+                        radius: Theme.radius_pill;
+                        text: "Test Printer";
+                        busy_text: "Printing...";
+                        font_size: 13px;
+                        font_weight: 700;
+                        enabled: !root.is_testing_printer;
+                        busy: root.is_testing_printer;
+                        bg: #334155;
+                        hover_bg: #475569;
+                        pressed_bg: #1e293b;
+                        border_col: #64748b;
+                        text_col: #f8fafc;
+                        clicked => { root.test_printer(); }
+                    }
+
+                    KioskChipButton {
+                        width: 160px;
+                        height: 38px;
+                        radius: Theme.radius_pill;
+                        text: "Back to Settings";
+                        font_size: 13px;
+                        font_weight: 800;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        border_col: Theme.border;
+                        hover_border_col: #38bdf8;
+                        text_col: #e2e8f0;
+                        clicked => { root.show_live_camera = false; }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-width: 0;
+                min-height: 0;
+                border-radius: Theme.radius_lg;
+                background: #000000;
+                border-width: 2px;
+                border-color: #1e293b;
+                clip: true;
+
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.live_view_image;
+                    image-fit: contain;
                 }
             }
         }

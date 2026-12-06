@@ -224,6 +224,7 @@ impl BoothController {
 
         tokio::spawn(async move {
             info!("Live View background loop started");
+            let mut was_streaming = false;
             loop {
                 // If currently reviewing a captured photo, hold that photo on screen and do not overwrite with live feed
                 if is_reviewing.load(Ordering::Relaxed) {
@@ -232,23 +233,26 @@ impl BoothController {
                 }
 
                 // Query the window state safely from UI thread
-                let (should_stream, _) = {
+                let (should_stream, unmirror_monitor) = {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let window_weak = window_weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = window_weak.upgrade() {
-                            let _ = tx.send(w.get_current_state() == AppState::Capture);
+                            let st = w.get_current_state();
+                            let admin_live = st == AppState::Admin && w.get_admin_show_live_camera();
+                            let _ = tx.send((st == AppState::Capture || admin_live, admin_live));
                         } else {
-                            let _ = tx.send(false);
+                            let _ = tx.send((false, false));
                         }
                     });
                     match rx.await {
-                        Ok(res) => (res, ()),
-                        Err(_) => (false, ()),
+                        Ok(res) => res,
+                        Err(_) => (false, false),
                     }
                 };
 
                 if should_stream {
+                    was_streaming = true;
                     let cam_lock = camera_provider.clone();
                     let frame_res = tokio::task::spawn_blocking(move || {
                         let cam = cam_lock.blocking_read();
@@ -259,14 +263,22 @@ impl BoothController {
 
                     match frame_res {
                         Ok((raw_bytes, width, height)) => {
+                            let display_bytes = if unmirror_monitor {
+                                // Admin Live Camera Monitor shows true un-mirrored orientation so print text is readable
+                                image::RgbImage::from_raw(width, height, raw_bytes.clone())
+                                    .map(|img| image::imageops::flip_horizontal(&img).into_raw())
+                                    .unwrap_or(raw_bytes)
+                            } else {
+                                raw_bytes
+                            };
                             let window_weak = window_weak.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(w) = window_weak.upgrade() {
                                     let mut pixel_buffer =
                                         slint::SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
                                     let dest_slice = pixel_buffer.make_mut_bytes();
-                                    if dest_slice.len() == raw_bytes.len() {
-                                        dest_slice.copy_from_slice(&raw_bytes);
+                                    if dest_slice.len() == display_bytes.len() {
+                                        dest_slice.copy_from_slice(&display_bytes);
                                         let img = slint::Image::from_rgb8(pixel_buffer);
                                         w.set_live_view_image(img);
                                     }
@@ -279,6 +291,14 @@ impl BoothController {
                     }
                     tokio::time::sleep(Duration::from_millis(33)).await;
                 } else {
+                    if was_streaming {
+                        was_streaming = false;
+                        let cam_lock = camera_provider.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            cam_lock.blocking_read().stop_live_view();
+                        })
+                        .await;
+                    }
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
             }
