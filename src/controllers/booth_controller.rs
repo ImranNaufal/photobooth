@@ -289,7 +289,8 @@ impl BoothController {
                             warn!("Live view frame fetch error: {:?}", e);
                         }
                     }
-                    tokio::time::sleep(Duration::from_millis(33)).await;
+                    let delay_ms = if unmirror_monitor { 250 } else { 33 };
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 } else {
                     if was_streaming {
                         was_streaming = false;

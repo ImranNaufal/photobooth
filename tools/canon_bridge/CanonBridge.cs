@@ -990,12 +990,9 @@ namespace CanonBridge
 
         private static PaperSize FindBestDnpPaperSize(PrinterSettings settings, bool imgIsLandscape, bool isStrip)
         {
-            string exactPreferred = isStrip
-                ? (imgIsLandscape ? "(6x4) x 2" : "PR (4x6) x 2")
-                : (imgIsLandscape ? "(6x4)" : "PR (4x6)");
-            string altPreferred = isStrip
-                ? (imgIsLandscape ? "PR (4x6) x 2" : "(6x4) x 2")
-                : (imgIsLandscape ? "PR (4x6)" : "(6x4)");
+            // For DNP DS-RX1 4x6 media roll, 2-inch cut requires PR (4x6) / (6x4) + CUT_2INCH (NOT "x 2", which is 2-up on 6x8 media)
+            string exactPreferred = imgIsLandscape ? "(6x4)" : "PR (4x6)";
+            string altPreferred = imgIsLandscape ? "PR (4x6)" : "(6x4)";
 
             PaperSize altMatch = null;
             PaperSize fuzzyMatch = null;
@@ -1009,7 +1006,7 @@ namespace CanonBridge
                 string lower = (pz.PaperName ?? "").ToLowerInvariant();
                 bool hasX2 = lower.Contains("x 2") || lower.Contains("x2");
                 bool is4x6Family = lower.Contains("4x6") || lower.Contains("6x4");
-                if (fuzzyMatch == null && is4x6Family && (hasX2 == isStrip))
+                if (fuzzyMatch == null && is4x6Family && !hasX2)
                     fuzzyMatch = pz;
             }
             return altMatch ?? fuzzyMatch;
@@ -1189,12 +1186,9 @@ namespace CanonBridge
                     var capDoc = new XmlDocument();
                     capDoc.LoadXml(capXmlStr);
 
-                    string wantedPaperDisplay = isStrip
-                        ? (imgIsLandscape ? "(6x4) x 2" : "PR (4x6) x 2")
-                        : (imgIsLandscape ? "(6x4)" : "PR (4x6)");
-                    string altPaperDisplay = isStrip
-                        ? (imgIsLandscape ? "PR (4x6) x 2" : "(6x4) x 2")
-                        : (imgIsLandscape ? "PR (4x6)" : "(6x4)");
+                    // On DNP DS-RX1 4x6 media, 2-inch cut uses PR (4x6) / (6x4) + CUT_2INCH (NOT PR (4x6) x 2 which is 6x8 2-up)
+                    string wantedPaperDisplay = imgIsLandscape ? "(6x4)" : "PR (4x6)";
+                    string altPaperDisplay = imgIsLandscape ? "PR (4x6)" : "(6x4)";
 
                     string mediaOptionName = FindCapabilityOptionName(capDoc, "PageMediaSize", wantedPaperDisplay)
                         ?? FindCapabilityOptionName(capDoc, "PageMediaSize", altPaperDisplay);
