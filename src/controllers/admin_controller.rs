@@ -22,6 +22,7 @@ enum AdminUiFlag {
     ImportingTemplate,
     CreatingTemplate,
     DeletingTemplate,
+    UploadingBackdrop,
 }
 
 struct AdminBusyGuard {
@@ -46,6 +47,7 @@ impl Drop for AdminBusyGuard {
                     AdminUiFlag::ImportingTemplate => w.set_is_importing_template(false),
                     AdminUiFlag::CreatingTemplate => w.set_is_creating_template(false),
                     AdminUiFlag::DeletingTemplate => w.set_is_deleting_template(false),
+                    AdminUiFlag::UploadingBackdrop => w.set_is_uploading_backdrop(false),
                 }
             }
         });
@@ -68,6 +70,7 @@ pub struct AdminController {
     is_saving_settings: Arc<AtomicBool>,
     is_creating_template: Arc<AtomicBool>,
     is_deleting_template: Arc<AtomicBool>,
+    is_uploading_backdrop: Arc<AtomicBool>,
 }
 
 impl AdminController {
@@ -95,6 +98,7 @@ impl AdminController {
             is_saving_settings: Arc::new(AtomicBool::new(false)),
             is_creating_template: Arc::new(AtomicBool::new(false)),
             is_deleting_template: Arc::new(AtomicBool::new(false)),
+            is_uploading_backdrop: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -652,6 +656,349 @@ impl AdminController {
     }
 
     /// Updates paper size ("4R" / "2R") and orientation ("Portrait" / "Landscape") for the active template.
+    /// Updates the active template's editable base name, keeping 2R/4R type labels auto-computed.
+    pub fn handle_rename_template(&self, new_name: String) {
+        let clean_name = TemplateConfig::normalize_base_name(&new_name);
+        if clean_name.is_empty() {
+            let win = self.window.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = win.upgrade() {
+                    w.set_status_message("Template name cannot be empty.".into());
+                }
+            });
+            return;
+        }
+
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let templates_lock = self.templates.clone();
+        let window_weak = self.window.clone();
+
+        tokio::spawn(async move {
+            let active_tmpl_id = config_lock.read().await.active_template_id.clone();
+            let tmpls_snapshot = {
+                let mut tmpls = templates_lock.write().await;
+                if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_tmpl_id) {
+                    tmpl.name = clean_name.clone();
+                    Some(tmpls.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(tmpls_to_save) = tmpls_snapshot {
+                let _ = tokio::task::spawn_blocking(move || {
+                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
+                })
+                .await;
+            }
+
+            Self::push_template_editor_to_ui(
+                &window_weak,
+                &config_lock,
+                &templates_lock,
+                0,
+                Some(format!("Renamed template to '{}'.", clean_name)),
+            )
+            .await;
+            Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
+                .await;
+        });
+    }
+
+    /// Opens a Windows file picker for the given image dialog title.
+    async fn pick_image_file(title: &'static str) -> Option<PathBuf> {
+        tokio::task::spawn_blocking(move || {
+            let safe_title = title.replace('"', "'");
+            let ps = format!(
+                r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = "{}"
+$dlg.Filter = "Image Files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*"
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
+    Write-Output $dlg.FileName
+}}
+"#,
+                safe_title
+            );
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-STA", "-Command", &ps]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            cmd.output().ok().and_then(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// Loads the active event's backdrop poster into Slint state and optionally shows it immediately.
+    pub async fn sync_event_backdrop_ui(
+        window_weak: &slint::Weak<AppWindow>,
+        event: &EventConfig,
+        show_now: bool,
+    ) {
+        let path_str = event.backdrop_path.trim().to_string();
+        let idle_secs = event.backdrop_idle_seconds as i32;
+        let exists = !path_str.is_empty() && Path::new(&path_str).exists();
+        let filename = if exists {
+            Path::new(&path_str)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Custom Poster".to_string())
+        } else {
+            String::new()
+        };
+
+        let decoded_img = if exists {
+            let path_clone = PathBuf::from(&path_str);
+            tokio::task::spawn_blocking(move || {
+                let img = image::ImageReader::open(&path_clone)
+                    .ok()?
+                    .with_guessed_format()
+                    .ok()?
+                    .decode()
+                    .ok()?;
+                let (w, h) = (img.width().max(1), img.height().max(1));
+                let resized = if w > 1920 || h > 1080 {
+                    let scale = (1920.0 / w as f32).min(1080.0 / h as f32);
+                    let nw = ((w as f32 * scale).round() as u32).max(1);
+                    let nh = ((h as f32 * scale).round() as u32).max(1);
+                    image::imageops::resize(
+                        &img.to_rgba8(),
+                        nw,
+                        nh,
+                        image::imageops::FilterType::Triangle,
+                    )
+                } else {
+                    img.to_rgba8()
+                };
+                let rw = resized.width();
+                let rh = resized.height();
+                Some((resized.into_raw(), rw, rh))
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+
+        let has_image = decoded_img.is_some();
+        let win = window_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = win.upgrade() {
+                w.set_idle_backdrop_has_image(has_image);
+                w.set_backdrop_idle_seconds(idle_secs);
+                if has_image {
+                    w.set_backdrop_filename(filename.into());
+                    if let Some((raw, iw, ih)) = decoded_img {
+                        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(iw, ih);
+                        if buf.make_mut_bytes().len() == raw.len() {
+                            buf.make_mut_bytes().copy_from_slice(&raw);
+                            w.set_idle_backdrop_image(slint::Image::from_rgba8(buf));
+                        }
+                    }
+                    if show_now {
+                        w.set_idle_backdrop_active(true);
+                    }
+                } else {
+                    w.set_backdrop_filename("None".into());
+                    w.set_idle_backdrop_image(slint::Image::default());
+                    w.set_idle_backdrop_active(false);
+                }
+            }
+        });
+    }
+
+    /// Opens a file picker to attach a custom idle backdrop poster to the active event.
+    pub fn handle_upload_event_backdrop(&self) {
+        if self
+            .is_uploading_backdrop
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            info!("Ignored duplicate upload backdrop tap while dialog is open.");
+            return;
+        }
+
+        let is_uploading_flag = self.is_uploading_backdrop.clone();
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let window_weak = self.window.clone();
+
+        tokio::spawn(async move {
+            let win_busy = window_weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = win_busy.upgrade() {
+                    w.set_is_uploading_backdrop(true);
+                }
+            });
+            let _guard = AdminBusyGuard {
+                flag: is_uploading_flag,
+                window: window_weak.clone(),
+                ui_flag: AdminUiFlag::UploadingBackdrop,
+            };
+
+            let picked =
+                Self::pick_image_file("Select Backdrop Poster (PNG / JPG / WEBP)").await;
+            let Some(src_path) = picked else {
+                return;
+            };
+            if !src_path.exists() {
+                drop(_guard);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = window_weak.upgrade() {
+                        w.set_status_message("Selected backdrop image was not found.".into());
+                    }
+                });
+                return;
+            }
+
+            let active_event_id = config_lock.read().await.active_event_id.clone();
+            let ext = src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("png")
+                .to_lowercase();
+            let dest_rel = format!("assets/events/{}_backdrop.{}", active_event_id, ext);
+            let dest_clone = dest_rel.clone();
+
+            let copy_res = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                let events_dir = Path::new("assets/events");
+                if !events_dir.exists() {
+                    std::fs::create_dir_all(events_dir)?;
+                }
+                std::fs::copy(&src_path, &dest_clone)?;
+                let _decoded = image::ImageReader::open(&dest_clone)?
+                    .with_guessed_format()?
+                    .decode()?;
+                Ok(())
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("Backdrop upload panicked: {}", e)));
+
+            if let Err(e) = copy_res {
+                error!("Failed to load backdrop image: {:?}", e);
+                drop(_guard);
+                let msg = format!("Failed to load backdrop poster: {}", e);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = window_weak.upgrade() {
+                        w.set_status_message(msg.into());
+                    }
+                });
+                return;
+            }
+
+            let (updated_ev, evs_snapshot) = {
+                let mut evs = events_lock.write().await;
+                let updated = if let Some(ev) = evs.iter_mut().find(|e| e.id == active_event_id) {
+                    ev.backdrop_path = dest_rel.clone();
+                    Some(ev.clone())
+                } else {
+                    None
+                };
+                (updated, evs.clone())
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                EventConfig::save_all(&evs_snapshot, "assets/events/events.json")
+            })
+            .await;
+
+            if let Some(ev) = updated_ev {
+                Self::sync_event_backdrop_ui(&window_weak, &ev, false).await;
+            }
+            drop(_guard);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_status_message("Backdrop poster updated!".into());
+                }
+            });
+        });
+    }
+
+    /// Removes the custom backdrop poster from the active event.
+    pub fn handle_clear_event_backdrop(&self) {
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let window_weak = self.window.clone();
+
+        tokio::spawn(async move {
+            let active_event_id = config_lock.read().await.active_event_id.clone();
+            let mut old_path = String::new();
+            let (updated_ev, evs_snapshot) = {
+                let mut evs = events_lock.write().await;
+                let updated = if let Some(ev) = evs.iter_mut().find(|e| e.id == active_event_id) {
+                    old_path = ev.backdrop_path.clone();
+                    ev.backdrop_path.clear();
+                    Some(ev.clone())
+                } else {
+                    None
+                };
+                (updated, evs.clone())
+            };
+
+            if !old_path.is_empty() && old_path.starts_with("assets/events/") {
+                let _ = tokio::fs::remove_file(&old_path).await;
+            }
+
+            let _ = tokio::task::spawn_blocking(move || {
+                EventConfig::save_all(&evs_snapshot, "assets/events/events.json")
+            })
+            .await;
+
+            if let Some(ev) = updated_ev {
+                Self::sync_event_backdrop_ui(&window_weak, &ev, false).await;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_status_message("Backdrop poster cleared.".into());
+                }
+            });
+        });
+    }
+
+    /// Sets the idle backdrop auto-return timeout (seconds, 0 = Off) for the active event.
+    pub fn handle_set_backdrop_timeout(&self, seconds: i32) {
+        let secs = seconds.max(0) as u32;
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let window_weak = self.window.clone();
+
+        tokio::spawn(async move {
+            let active_event_id = config_lock.read().await.active_event_id.clone();
+            let evs_snapshot = {
+                let mut evs = events_lock.write().await;
+                if let Some(ev) = evs.iter_mut().find(|e| e.id == active_event_id) {
+                    ev.backdrop_idle_seconds = secs;
+                }
+                evs.clone()
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                EventConfig::save_all(&evs_snapshot, "assets/events/events.json")
+            })
+            .await;
+
+            let msg = if secs == 0 {
+                "Backdrop auto-idle set to Off.".to_string()
+            } else {
+                format!("Backdrop auto-idle set to {}m.", secs / 60)
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_backdrop_idle_seconds(secs as i32);
+                    w.set_status_message(msg.into());
+                }
+            });
+        });
+    }
+
     pub fn handle_set_paper_and_orientation(&self, paper_size: String, orientation: String) {
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
@@ -954,7 +1301,7 @@ impl AdminController {
                         let (raw, w, h) = Self::render_template_preview_rgba(&t);
                         (
                             t.id.clone(),
-                            t.name.clone(),
+                            TemplateConfig::normalize_base_name(&t.name),
                             t.effective_paper_size().to_string(),
                             t.effective_orientation().to_string(),
                             raw,
@@ -1042,31 +1389,8 @@ impl AdminController {
                 ui_flag: AdminUiFlag::ImportingTemplate,
             };
 
-            let picked = tokio::task::spawn_blocking(|| {
-                let ps = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.OpenFileDialog
-$dlg.Title = "Select Template Image (PNG / JPG / WEBP)"
-$dlg.Filter = "Image Files (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp|All Files (*.*)|*.*"
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    Write-Output $dlg.FileName
-}
-"#;
-                let mut cmd = std::process::Command::new("powershell");
-                cmd.args(["-NoProfile", "-STA", "-Command", ps]);
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x08000000);
-                }
-                cmd.output().ok().and_then(|o| {
-                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if s.is_empty() { None } else { Some(PathBuf::from(s)) }
-                })
-            })
-            .await
-            .ok()
-            .flatten();
+            let picked =
+                Self::pick_image_file("Select Template Image (PNG / JPG / WEBP)").await;
 
             let Some(src_path) = picked else {
                 return;
@@ -2186,6 +2510,8 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
         let paper = tmpl.effective_paper_size().to_string();
         let orient = tmpl.effective_orientation().to_string();
+        let base_name = TemplateConfig::normalize_base_name(&tmpl.name);
+        let display_name = tmpl.display_name_with_type();
         let overlay_name = Path::new(&tmpl.overlay_png)
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -2220,7 +2546,8 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
                 w.set_active_template_id(tmpl.id.into());
                 w.set_active_paper_size(paper.into());
                 w.set_active_orientation(orient.into());
-                w.set_active_template_name(tmpl.name.into());
+                w.set_active_template_name(display_name.into());
+                w.set_edit_template_name_text(base_name.into());
                 w.set_active_template_overlay(overlay_name.into());
                 w.set_template_canvas_width(cw_i32);
                 w.set_template_canvas_height(ch_i32);

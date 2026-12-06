@@ -69,6 +69,38 @@ impl TemplateConfig {
         }
     }
 
+    /// Strips any existing trailing paper-size suffix so switching 2R/4R never duplicates tags.
+    pub fn normalize_base_name(raw: &str) -> String {
+        let mut s = raw.trim().to_string();
+        loop {
+            let lower = s.to_ascii_lowercase();
+            let stripped = [
+                " • 2r", " • 4r", " - 2r", " - 4r", " (2r)", " (4r)",
+                " • 2r portrait", " • 2r landscape", " • 4r portrait", " • 4r landscape",
+                " (2r portrait)", " (2r landscape)", " (4r portrait)", " (4r landscape)",
+            ]
+            .iter()
+            .find_map(|sfx| {
+                if lower.ends_with(sfx) {
+                    Some(s[..s.len() - sfx.len()].trim_end().to_string())
+                } else {
+                    None
+                }
+            });
+            match stripped {
+                Some(next) => s = next,
+                None => break,
+            }
+        }
+        s
+    }
+
+    pub fn display_name_with_type(&self) -> String {
+        let base = Self::normalize_base_name(&self.name);
+        let label = if base.is_empty() { "Template" } else { &base };
+        format!("{} • {}", label, self.effective_paper_size())
+    }
+
     /// Returns default 3-pose slot coordinates for the given paper size and orientation at 300 DPI.
     pub fn preset_slots(paper_size: &str, orientation: &str) -> (u32, u32, bool, Vec<SlotCoordinate>) {
         let is_2r = paper_size.eq_ignore_ascii_case("2R");
@@ -168,5 +200,31 @@ impl TemplateConfig {
     #[allow(dead_code)]
     pub fn find_by_id<'a>(templates: &'a [TemplateConfig], id: &str) -> Option<&'a TemplateConfig> {
         templates.iter().find(|t| t.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_base_name_and_auto_type_label() {
+        assert_eq!(TemplateConfig::normalize_base_name("  Majlis Kahwin (2R)  "), "Majlis Kahwin");
+        assert_eq!(TemplateConfig::normalize_base_name("Gala Night • 4R"), "Gala Night");
+        assert_eq!(TemplateConfig::normalize_base_name("Retro - 2R"), "Retro");
+
+        let (_, _, _, slots) = TemplateConfig::preset_slots("2R", "Portrait");
+        let tmpl = TemplateConfig {
+            id: "t1".into(),
+            name: "Wedding Frame (4R)".into(),
+            canvas_width: 1200,
+            canvas_height: 1800,
+            overlay_png: String::new(),
+            is_strip_2x6: true,
+            paper_size: "2R".into(),
+            orientation: "Portrait".into(),
+            slots,
+        };
+        assert_eq!(tmpl.display_name_with_type(), "Wedding Frame • 2R");
     }
 }

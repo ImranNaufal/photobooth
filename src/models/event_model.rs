@@ -6,6 +6,10 @@ use uuid::Uuid;
 
 pub const EVENTS_FILE_PATH: &str = "events.json";
 
+fn default_backdrop_idle_seconds() -> u32 {
+    300
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventConfig {
     pub id: String,
@@ -19,6 +23,10 @@ pub struct EventConfig {
     pub template_ids: Vec<String>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub backdrop_path: String,
+    #[serde(default = "default_backdrop_idle_seconds")]
+    pub backdrop_idle_seconds: u32,
     #[serde(skip)]
     pub events_dir_override: Option<PathBuf>,
 }
@@ -70,6 +78,8 @@ impl EventConfig {
             active_template_id: template_id.to_string(),
             template_ids: initial_templates,
             archived: false,
+            backdrop_path: String::new(),
+            backdrop_idle_seconds: default_backdrop_idle_seconds(),
             events_dir_override: None,
         }
     }

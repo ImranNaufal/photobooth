@@ -156,8 +156,14 @@ fn main() -> anyhow::Result<()> {
     // 9. Wire Slint Callbacks to Controllers
     {
         let bc = booth_controller.clone();
-        window.on_start_session(move || {
-            bc.handle_start_session();
+        window.on_start_session(move |cname, cphone| {
+            bc.handle_start_session(cname.to_string(), cphone.to_string());
+        });
+    }
+    {
+        let bc = booth_controller.clone();
+        window.on_idle_activity(move || {
+            bc.handle_idle_activity();
         });
     }
     {
@@ -370,6 +376,30 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let ac = admin_controller.clone();
+        window.on_rename_template(move |name| {
+            ac.handle_rename_template(name.to_string());
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_upload_event_backdrop(move || {
+            ac.handle_upload_event_backdrop();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_clear_event_backdrop(move || {
+            ac.handle_clear_event_backdrop();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_set_backdrop_timeout(move |secs| {
+            ac.handle_set_backdrop_timeout(secs);
+        });
+    }
+    {
+        let ac = admin_controller.clone();
         window.on_create_event_template(move || {
             ac.handle_create_event_template();
         });
@@ -416,14 +446,21 @@ fn main() -> anyhow::Result<()> {
             ec.handle_reprint_history_item(p.to_string(), is_strip, copies);
         });
     }
+    {
+        let ec = event_controller.clone();
+        window.on_filter_history(move |q| {
+            ec.handle_filter_history(q.to_string());
+        });
+    }
 
     // Silent background check for updates on startup if enabled
     if config.auto_check_update {
         admin_controller.check_quiet_update();
     }
 
-    // 10. Start background Live View stream loop
+    // 10. Start background Live View & idle backdrop loops
     booth_controller.start_live_view_loop();
+    booth_controller.start_idle_backdrop_loop();
 
     info!("Photobooth MVC initialized. Running Slint window event loop...");
 

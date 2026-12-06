@@ -72,6 +72,7 @@ pub struct EventController {
     filter_query: Arc<RwLock<String>>,
     filter_archived: Arc<RwLock<bool>>,
     filter_page: Arc<RwLock<usize>>,
+    history_cache: Arc<RwLock<Vec<EventHistoryItem>>>,
     is_launching: Arc<AtomicBool>,
     is_reprinting: Arc<AtomicBool>,
     filter_seq: Arc<AtomicU64>,
@@ -107,6 +108,7 @@ impl EventController {
             filter_query: Arc::new(RwLock::new(String::new())),
             filter_archived: Arc::new(RwLock::new(false)),
             filter_page: Arc::new(RwLock::new(0)),
+            history_cache: Arc::new(RwLock::new(Vec::new())),
             is_launching: Arc::new(AtomicBool::new(false)),
             is_reprinting: Arc::new(AtomicBool::new(false)),
             filter_seq: Arc::new(AtomicU64::new(0)),
@@ -326,6 +328,7 @@ impl EventController {
                 .unwrap_or_default();
 
             let win_for_tmpls = window_weak.clone();
+            let active_ev_backdrop = active_ev.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = window_weak.upgrade() {
                     let model = Rc::new(slint::VecModel::from(ui_items));
@@ -345,6 +348,10 @@ impl EventController {
                     }
                 }
             });
+            if let Some(ev_backdrop) = active_ev_backdrop {
+                AdminController::sync_event_backdrop_ui(&win_for_tmpls, &ev_backdrop, false)
+                    .await;
+            }
             AdminController::sync_event_templates_ui(
                 &win_for_tmpls,
                 &config_lock,
@@ -514,6 +521,7 @@ impl EventController {
                     .unwrap_or_default();
 
                 let win_for_tmpls = window_weak.clone();
+                let ev_for_backdrop = ev.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = window_weak.upgrade() {
                         w.set_selected_event_id(ev.id.into());
@@ -526,6 +534,8 @@ impl EventController {
                         Self::apply_print_stats(&w, global_stats, active_shots, active_prints);
                     }
                 });
+                AdminController::sync_event_backdrop_ui(&win_for_tmpls, &ev_for_backdrop, false)
+                    .await;
                 AdminController::sync_event_templates_ui(
                     &win_for_tmpls,
                     &config_lock,
@@ -640,6 +650,9 @@ impl EventController {
                 };
                 let _ = tokio::task::spawn_blocking(move || cfg_to_save.save()).await;
 
+                let ev_for_backdrop = ev.clone();
+                AdminController::sync_event_backdrop_ui(&window_weak, &ev_for_backdrop, true).await;
+
                 info!("Launching booth for event '{}' ({})", ev.name, ev.folder_name);
                 drop(_guard);
                 let _ = slint::invoke_from_event_loop(move || {
@@ -651,6 +664,9 @@ impl EventController {
                         w.set_active_paper_size(ev.paper_size.into());
                         w.set_active_orientation(ev.orientation.into());
                         w.set_active_template_id(ev.active_template_id.into());
+                        w.set_customer_name("".into());
+                        w.set_customer_phone("".into());
+                        w.set_show_customer_name_error(false);
                         w.set_status_message("".into());
                         w.set_current_state(AppState::Idle);
                     }
@@ -682,6 +698,7 @@ impl EventController {
         let preview_seq = self.history_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let history_load_seq = self.history_load_seq.clone();
         let history_seq = self.history_seq.clone();
+        let history_cache = self.history_cache.clone();
         let window_weak = self.window.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
@@ -694,6 +711,7 @@ impl EventController {
             move || {
                 if let Some(w) = win.upgrade() {
                     w.set_selected_history_index(-1);
+                    w.set_history_search_query("".into());
                     w.set_event_history_items(slint::ModelRc::default());
                     w.set_history_total_prints(0);
                     w.set_history_copies_text("1".into());
@@ -719,11 +737,23 @@ impl EventController {
                 sessions
                     .iter()
                     .map(|s| {
-                        let is_strip = tmpls
-                            .iter()
-                            .find(|t| t.id == s.template_id)
-                            .map(|t| t.is_strip_2x6)
-                            .unwrap_or(false);
+                        let tmpl_opt = tmpls.iter().find(|t| t.id == s.template_id);
+                        let tmpl_name = if !s.template_name.trim().is_empty() {
+                            TemplateConfig::normalize_base_name(&s.template_name)
+                        } else {
+                            tmpl_opt
+                                .map(|t| TemplateConfig::normalize_base_name(&t.name))
+                                .unwrap_or_else(|| "Custom Template".to_string())
+                        };
+                        let tmpl_paper = if !s.template_paper.trim().is_empty() {
+                            s.template_paper.clone()
+                        } else {
+                            tmpl_opt
+                                .map(|t| t.effective_paper_size().to_string())
+                                .unwrap_or_else(|| "4R".to_string())
+                        };
+                        let is_strip = tmpl_paper.eq_ignore_ascii_case("2R")
+                            || tmpl_opt.map(|t| t.is_strip_2x6).unwrap_or(false);
                         let r1 = raw_dir.join(format!("session_{}_pose_1.jpg", s.id));
                         let r2 = raw_dir.join(format!("session_{}_pose_2.jpg", s.id));
                         let r3 = raw_dir.join(format!("session_{}_pose_3.jpg", s.id));
@@ -732,6 +762,10 @@ impl EventController {
                         EventHistoryItem {
                             session_id: s.id.clone().into(),
                             created_at: short_ts.into(),
+                            customer_name: s.customer_name.clone().into(),
+                            customer_phone: s.customer_phone.clone().into(),
+                            template_name: tmpl_name.into(),
+                            template_paper: tmpl_paper.into(),
                             composite_path: s.composite_path.clone().into(),
                             raw_pose_1: if r1.exists() { r1.to_string_lossy().to_string() } else { String::new() }.into(),
                             raw_pose_2: if r2.exists() { r2.to_string_lossy().to_string() } else { String::new() }.into(),
@@ -750,6 +784,11 @@ impl EventController {
                 return;
             }
 
+            {
+                let mut cache = history_cache.write().await;
+                *cache = items.clone();
+            }
+
             let first_comp = items.first().map(|i| i.composite_path.to_string());
             let first_url = items.first().map(|i| i.share_url.to_string());
 
@@ -764,6 +803,58 @@ impl EventController {
                 if let Some(w) = window_weak.upgrade() {
                     w.set_event_history_items(Rc::new(slint::VecModel::from(items)).into());
                     w.set_history_total_prints(history_total_prints);
+                    w.set_selected_history_index(if has_items { 0 } else { -1 });
+                    if !has_items {
+                        w.set_history_preview_image(slint::Image::default());
+                        w.set_history_qr_image(slint::Image::default());
+                    }
+                }
+            });
+
+            if let (Some(comp), Some(url)) = (first_comp, first_url) {
+                Self::push_history_preview(&win_for_preview, comp, url, &history_seq, preview_seq)
+                    .await;
+            }
+        });
+    }
+
+    /// Filters cached event history items by customer name, phone, template name, or paper type.
+    pub fn filter_history_items(all: &[EventHistoryItem], query: &str) -> Vec<EventHistoryItem> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return all.to_vec();
+        }
+        all.iter()
+            .filter(|item| {
+                item.customer_name.to_lowercase().contains(&q)
+                    || item.customer_phone.to_lowercase().contains(&q)
+                    || item.template_name.to_lowercase().contains(&q)
+                    || item.template_paper.to_lowercase().contains(&q)
+                    || item.created_at.to_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn handle_filter_history(&self, query: String) {
+        let history_cache = self.history_cache.clone();
+        let history_seq = self.history_seq.clone();
+        let window_weak = self.window.clone();
+        let preview_seq = self.history_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+        tokio::spawn(async move {
+            let filtered = {
+                let cache = history_cache.read().await;
+                Self::filter_history_items(&cache, &query)
+            };
+            let first_comp = filtered.first().map(|i| i.composite_path.to_string());
+            let first_url = filtered.first().map(|i| i.share_url.to_string());
+            let has_items = !filtered.is_empty();
+            let win_for_preview = window_weak.clone();
+
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_event_history_items(Rc::new(slint::VecModel::from(filtered)).into());
                     w.set_selected_history_index(if has_items { 0 } else { -1 });
                     if !has_items {
                         w.set_history_preview_image(slint::Image::default());
@@ -926,6 +1017,7 @@ impl EventController {
         let is_reprinting = self.is_reprinting.clone();
         let printer_provider = self.printer_provider.clone();
         let session_model = self.session_model.clone();
+        let history_cache = self.history_cache.clone();
         let window_weak = self.window.clone();
 
         if composite_path.trim().is_empty() {
@@ -997,6 +1089,18 @@ impl EventController {
                 None
             };
 
+            let cached_hist_total = if printed_ok {
+                let mut cache = history_cache.write().await;
+                for item in cache.iter_mut() {
+                    if item.composite_path.as_str() == composite_path {
+                        item.printed_copies += safe_copies;
+                    }
+                }
+                Some(cache.iter().map(|i| i.printed_copies).sum::<i32>())
+            } else {
+                None
+            };
+
             drop(_guard);
             let comp_for_ui = composite_path.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -1011,7 +1115,8 @@ impl EventController {
                                 item.printed_copies += safe_copies;
                             }
                         }
-                        let new_hist_total: i32 = updated.iter().map(|i| i.printed_copies).sum();
+                        let new_hist_total: i32 = cached_hist_total
+                            .unwrap_or_else(|| updated.iter().map(|i| i.printed_copies).sum());
                         w.set_event_history_items(Rc::new(slint::VecModel::from(updated)).into());
                         w.set_history_total_prints(new_hist_total);
 
@@ -1326,6 +1431,10 @@ mod tests {
             upload_status: "PENDING".into(),
             printed_copies: 0,
             event_id: ev.id.clone(),
+            customer_name: "Alice".into(),
+            customer_phone: "012-3456".into(),
+            template_name: "Classic 3 Pose".into(),
+            template_paper: "4R".into(),
         })
         .unwrap();
 
@@ -1483,5 +1592,60 @@ mod tests {
             "Stale page-1 filter completion must not overwrite latest page-0 query"
         );
         let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[test]
+    fn test_filter_history_items_matches_customer_phone_and_template() {
+        let items = vec![
+            EventHistoryItem {
+                session_id: "s1".into(),
+                created_at: "2026-12-06 10:00:00".into(),
+                customer_name: "Siti Nurhaliza".into(),
+                customer_phone: "012-9988776".into(),
+                template_name: "Nikah Minimalist".into(),
+                template_paper: "2R".into(),
+                composite_path: "c1.jpg".into(),
+                raw_pose_1: "".into(),
+                raw_pose_2: "".into(),
+                raw_pose_3: "".into(),
+                share_url: "".into(),
+                printed_copies: 2,
+                is_strip: true,
+            },
+            EventHistoryItem {
+                session_id: "s2".into(),
+                created_at: "2026-12-06 10:05:00".into(),
+                customer_name: "Amir Hakim".into(),
+                customer_phone: "".into(),
+                template_name: "Bold Black".into(),
+                template_paper: "4R".into(),
+                composite_path: "c2.jpg".into(),
+                raw_pose_1: "".into(),
+                raw_pose_2: "".into(),
+                raw_pose_3: "".into(),
+                share_url: "".into(),
+                printed_copies: 1,
+                is_strip: false,
+            },
+        ];
+
+        assert_eq!(EventController::filter_history_items(&items, "").len(), 2);
+        assert_eq!(
+            EventController::filter_history_items(&items, "siti")[0].session_id,
+            "s1"
+        );
+        assert_eq!(
+            EventController::filter_history_items(&items, "9988776")[0].session_id,
+            "s1"
+        );
+        assert_eq!(
+            EventController::filter_history_items(&items, "bold black")[0].session_id,
+            "s2"
+        );
+        assert_eq!(
+            EventController::filter_history_items(&items, "2R")[0].session_id,
+            "s1"
+        );
+        assert!(EventController::filter_history_items(&items, "nonexistent").is_empty());
     }
 }

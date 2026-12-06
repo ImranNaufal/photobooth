@@ -15,7 +15,7 @@ use tokio::fs;
 use tracing::{error, info, warn};
 
 use crate::models::SessionModel;
-use crate::services::LoggerService;
+use crate::services::{CompositorService, LoggerService};
 
 #[derive(Clone)]
 pub struct WebService {
@@ -83,6 +83,8 @@ impl WebService {
                 .route("/s/:id", get(handle_share_page))
                 .route("/photo/:id", get(handle_photo))
                 .route("/download/:id", get(handle_download))
+                .route("/gif/:id", get(handle_gif_photo))
+                .route("/gif_download/:id", get(handle_gif_download))
                 .route("/raw/:id/:pose", get(handle_raw_photo))
                 .route("/raw_thumb/:id/:pose", get(handle_raw_thumb))
                 .route("/raw_download/:id/:pose", get(handle_raw_download))
@@ -286,6 +288,44 @@ async fn resolve_raw_path_existing(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+async fn resolve_or_build_gif(
+    sm: Arc<SessionModel>,
+    sanitized_id: String,
+) -> Result<Option<PathBuf>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let comp_path = resolve_composite_path(&sm, &sanitized_id);
+        let gif_path = comp_path.with_extension("gif");
+        if gif_path.exists() {
+            return Some(gif_path);
+        }
+        let pose_paths: Vec<PathBuf> = (1..=3u8)
+            .map(|p| resolve_raw_path(&sm, &sanitized_id, &p.to_string()))
+            .filter(|p| p.exists())
+            .collect();
+        if pose_paths.len() < 2 {
+            return None;
+        }
+        CompositorService::generate_standalone_gif(&pose_paths, &gif_path).ok()
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 async fn handle_share_page(
     State(sm): State<Arc<SessionModel>>,
     Path(id): Path<String>,
@@ -295,16 +335,50 @@ async fn handle_share_page(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
 
-    // Check which raw pose files exist for this session off Tokio async workers
+    // Load customer name + available raw poses off async worker
     let sm_bg = sm.clone();
     let id_bg = sanitized_id.clone();
-    let existing_poses = tokio::task::spawn_blocking(move || {
-        (1..=3u8)
+    let (customer_name, existing_poses, has_gif) = tokio::task::spawn_blocking(move || {
+        let cname = sm_bg
+            .get_session(&id_bg)
+            .ok()
+            .flatten()
+            .map(|s| s.customer_name)
+            .unwrap_or_default();
+        let poses: Vec<u8> = (1..=3u8)
             .filter(|pose| resolve_raw_path(&sm_bg, &id_bg, &pose.to_string()).exists())
-            .collect::<Vec<u8>>()
+            .collect();
+        let gif_exists = resolve_composite_path(&sm_bg, &id_bg)
+            .with_extension("gif")
+            .exists()
+            || poses.len() >= 2;
+        (cname, poses, gif_exists)
     })
     .await
     .unwrap_or_default();
+
+    let subtitle = if customer_name.trim().is_empty() {
+        "Save your print collage, animated GIF & original DSLR shots below".to_string()
+    } else {
+        format!("Prepared for <strong>{}</strong> — save your photos &amp; GIF below", html_escape(customer_name.trim()))
+    };
+
+    let gif_section = if has_gif {
+        format!(
+            r#"<div class="section-card">
+                <div class="section-title">2. Animated GIF (Standalone)</div>
+                <div class="preview-wrapper">
+                    <img src="/gif/{id}" alt="Animated GIF" loading="lazy">
+                </div>
+                <a href="/gif_download/{id}" class="btn btn-gif" download="poketbooth_{id}.gif">
+                    🎞 Save Animated GIF
+                </a>
+            </div>"#,
+            id = sanitized_id
+        )
+    } else {
+        String::new()
+    };
 
     let mut raw_cards = String::new();
     for pose in existing_poses {
@@ -322,8 +396,8 @@ async fn handle_share_page(
         String::new()
     } else {
         format!(
-            r#"<div class="raw-section">
-                <h2>Individual Shots</h2>
+            r#"<div class="section-card">
+                <div class="section-title">3. Individual DSLR Shots</div>
                 <div class="raw-grid">{cards}</div>
             </div>"#,
             cards = raw_cards
@@ -347,20 +421,19 @@ async fn handle_share_page(
             display: flex;
             flex-direction: column;
             align-items: center;
-            justify-content: center;
-            padding: 20px;
+            padding: 20px 14px 36px;
         }}
         .container {{
             width: 100%;
             max-width: 480px;
-            background: #1E293B;
-            border-radius: 28px;
-            padding: 24px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.4);
-            border: 1px solid #334155;
-            text-align: center;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
         }}
-        .header {{ margin-bottom: 20px; }}
+        .header {{
+            text-align: center;
+            padding: 8px 4px;
+        }}
         .header h1 {{
             font-size: 22px;
             font-weight: 800;
@@ -368,13 +441,30 @@ async fn handle_share_page(
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }}
-        .header p {{ color: #94A3B8; font-size: 14px; margin-top: 4px; }}
+        .header p {{ color: #94A3B8; font-size: 13px; margin-top: 6px; line-height: 1.4; }}
+        .header strong {{ color: #F8FAFC; }}
+        .section-card {{
+            background: #1E293B;
+            border-radius: 22px;
+            padding: 18px;
+            box-shadow: 0 14px 32px rgba(0,0,0,0.35);
+            border: 1px solid #334155;
+            text-align: center;
+        }}
+        .section-title {{
+            font-size: 12px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #A5B4FC;
+            margin-bottom: 12px;
+        }}
         .preview-wrapper {{
-            border-radius: 16px;
+            border-radius: 14px;
             overflow: hidden;
             background: #0B0F19;
-            margin-bottom: 20px;
-            border: 2px solid #334155;
+            margin-bottom: 14px;
+            border: 1px solid #334155;
         }}
         .preview-wrapper img {{
             width: 100%;
@@ -384,31 +474,21 @@ async fn handle_share_page(
         .btn {{
             display: inline-block;
             width: 100%;
-            padding: 16px 24px;
-            font-size: 16px;
+            padding: 14px 20px;
+            font-size: 15px;
             font-weight: 700;
             color: #ffffff;
             text-decoration: none;
             background: linear-gradient(135deg, #6366F1 0%, #EC4899 100%);
-            border-radius: 16px;
-            box-shadow: 0 8px 24px rgba(99, 102, 241, 0.4);
+            border-radius: 14px;
+            box-shadow: 0 8px 20px rgba(99, 102, 241, 0.35);
             transition: transform 0.15s ease, opacity 0.15s ease;
         }}
+        .btn-gif {{
+            background: linear-gradient(135deg, #0EA5E9 0%, #6366F1 100%);
+            box-shadow: 0 8px 20px rgba(14, 165, 233, 0.3);
+        }}
         .btn:active {{ transform: scale(0.98); opacity: 0.9; }}
-        .raw-section {{
-            margin-top: 24px;
-            padding-top: 20px;
-            border-top: 1px solid #334155;
-            text-align: left;
-        }}
-        .raw-section h2 {{
-            font-size: 14px;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            color: #94A3B8;
-            margin-bottom: 12px;
-            text-align: center;
-        }}
         .raw-grid {{
             display: grid;
             grid-template-columns: repeat(3, 1fr);
@@ -423,7 +503,7 @@ async fn handle_share_page(
         }}
         .raw-card img {{
             width: 100%;
-            height: 80px;
+            height: 84px;
             object-fit: cover;
             border-radius: 8px;
             margin-bottom: 6px;
@@ -431,7 +511,7 @@ async fn handle_share_page(
         }}
         .btn-sm {{
             display: block;
-            padding: 6px 4px;
+            padding: 7px 4px;
             font-size: 11px;
             font-weight: 700;
             color: #E2E8F0;
@@ -440,7 +520,8 @@ async fn handle_share_page(
             text-decoration: none;
         }}
         .footer {{
-            margin-top: 20px;
+            margin-top: 4px;
+            text-align: center;
             color: #64748B;
             font-size: 12px;
         }}
@@ -449,16 +530,24 @@ async fn handle_share_page(
 <body>
     <div class="container">
         <div class="header">
-            <h1>✨ YOUR PHOTO IS READY! ✨</h1>
-            <p>Save your print composite or individual DSLR shots below</p>
+            <h1>✨ YOUR MEMORIES ARE READY! ✨</h1>
+            <p>{subtitle}</p>
         </div>
-        <div class="preview-wrapper">
-            <img src="/photo/{id}" alt="Poketbooth Composite Photo" loading="lazy">
+
+        <div class="section-card">
+            <div class="section-title">1. Print Collage</div>
+            <div class="preview-wrapper">
+                <img src="/photo/{id}" alt="Poketbooth Composite Photo" loading="lazy">
+            </div>
+            <a href="/download/{id}" class="btn" download="poketbooth_{id}.jpg">
+                📥 Save Print Collage
+            </a>
         </div>
-        <a href="/download/{id}" class="btn" download="poketbooth_{id}.jpg">
-            📥 Save Composite Photo
-        </a>
+
+        {gif_section}
+
         {raw_section}
+
         <div class="footer">
             Poketbooth &bull; 300 DPI Original Quality
         </div>
@@ -466,6 +555,8 @@ async fn handle_share_page(
 </body>
 </html>"#,
         id = sanitized_id,
+        subtitle = subtitle,
+        gif_section = gif_section,
         raw_section = raw_section
     );
 
@@ -618,6 +709,57 @@ async fn handle_download(
                 .body(Body::from(data))
                 .unwrap();
             Ok(response)
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn handle_gif_photo(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+
+    let path = resolve_or_build_gif(sm, sanitized_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    match fs::read(&path).await {
+        Ok(data) => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/gif")
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(data))
+            .unwrap()),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn handle_gif_download(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+
+    let path = resolve_or_build_gif(sm, sanitized_id.clone())
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    match fs::read(&path).await {
+        Ok(data) => {
+            let filename = format!("attachment; filename=\"poketbooth_{}.gif\"", sanitized_id);
+            Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/gif")
+                .header(header::CONTENT_DISPOSITION, filename)
+                .body(Body::from(data))
+                .unwrap())
         }
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }

@@ -18,6 +18,8 @@ struct ActiveSessionData {
     session_id: String,
     composite_path: PathBuf,
     is_strip_2x6: bool,
+    customer_name: String,
+    customer_phone: String,
 }
 
 struct SessionStartGuard {
@@ -120,10 +122,18 @@ pub struct BoothController {
     select_template_seq: Arc<AtomicU64>,
     config_save_lock: Arc<TokioMutex<()>>,
     needs_template_save: Arc<AtomicBool>,
+    idle_last_activity_secs: Arc<AtomicU64>,
     #[cfg(test)]
     select_seq_gates: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<SeqGate>>>>,
     #[allow(dead_code)]
     finish_exec_count: Arc<AtomicUsize>,
+}
+
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl BoothController {
@@ -157,6 +167,7 @@ impl BoothController {
             select_template_seq: Arc::new(AtomicU64::new(0)),
             config_save_lock: Arc::new(TokioMutex::new(())),
             needs_template_save: Arc::new(AtomicBool::new(false)),
+            idle_last_activity_secs: Arc::new(AtomicU64::new(current_unix_secs())),
             #[cfg(test)]
             select_seq_gates: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             finish_exec_count: Arc::new(AtomicUsize::new(0)),
@@ -306,10 +317,63 @@ impl BoothController {
         });
     }
 
+    pub fn handle_idle_activity(&self) {
+        self.idle_last_activity_secs
+            .store(current_unix_secs(), Ordering::Relaxed);
+    }
+
+    pub fn should_activate_backdrop(elapsed_secs: u64, timeout_secs: u32) -> bool {
+        timeout_secs > 0 && elapsed_secs >= timeout_secs as u64
+    }
+
+    /// Returns Idle screen to the Event Backdrop Poster after prolonged menu inactivity.
+    pub fn start_idle_backdrop_loop(&self) {
+        let window_weak = self.window.clone();
+        let last_activity = self.idle_last_activity_secs.clone();
+        let is_running = self.is_session_running.clone();
+        let is_transitioning = self.is_session_transitioning.clone();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if is_running.load(Ordering::Relaxed) || is_transitioning.load(Ordering::Relaxed) {
+                    last_activity.store(current_unix_secs(), Ordering::Relaxed);
+                    continue;
+                }
+                let last_secs = last_activity.load(Ordering::Relaxed);
+                let elapsed = current_unix_secs().saturating_sub(last_secs);
+                let win = window_weak.clone();
+                let last_act_reset = last_activity.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = win.upgrade() {
+                        if w.get_current_state() == AppState::Idle
+                            && w.get_idle_backdrop_has_image()
+                            && !w.get_idle_backdrop_active()
+                            && !w.get_is_session_transitioning()
+                        {
+                            let timeout = w.get_backdrop_idle_seconds().max(0) as u32;
+                            if Self::should_activate_backdrop(elapsed, timeout) {
+                                w.set_idle_backdrop_active(true);
+                                w.set_customer_name("".into());
+                                w.set_customer_phone("".into());
+                                w.set_show_customer_name_error(false);
+                                w.set_status_message("".into());
+                                last_act_reset.store(current_unix_secs(), Ordering::Relaxed);
+                            }
+                        } else {
+                            last_act_reset.store(current_unix_secs(), Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     /// Immediately cancels an active capture session and returns to Idle screen.
     pub fn handle_cancel_session(&self) {
         self.cancel_session_flag.store(true, Ordering::SeqCst);
         self.is_reviewing.store(false, Ordering::SeqCst);
+        self.handle_idle_activity();
         let window_weak = self.window.clone();
         let cam_lock = self.camera_provider.clone();
         let _ = slint::invoke_from_event_loop(move || {
@@ -317,6 +381,12 @@ impl BoothController {
                 w.set_flash_active(false);
                 w.set_countdown_value(0);
                 w.set_is_session_transitioning(false);
+                w.set_customer_name("".into());
+                w.set_customer_phone("".into());
+                w.set_show_customer_name_error(false);
+                if w.get_idle_backdrop_has_image() {
+                    w.set_idle_backdrop_active(true);
+                }
                 w.set_status_message("Session cancelled.".into());
                 w.set_current_state(AppState::Idle);
             }
@@ -330,7 +400,21 @@ impl BoothController {
     }
 
     /// Dispatches a full photo booth session
-    pub fn handle_start_session(&self) {
+    pub fn handle_start_session(&self, customer_name: String, customer_phone: String) {
+        let clean_name = customer_name.trim().to_string();
+        let clean_phone = customer_phone.trim().to_string();
+        if clean_name.is_empty() {
+            let window_weak = self.window.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_show_customer_name_error(true);
+                    w.set_is_session_transitioning(false);
+                    w.set_status_message("Please enter your name first.".into());
+                }
+            });
+            return;
+        }
+        self.handle_idle_activity();
         // Prevent concurrent session triggers
         if self
             .is_session_running
@@ -811,6 +895,8 @@ impl BoothController {
                     let qr_is_public = web_service.is_public_tunnel_active();
                     info!("Guest download share URL (public={}): {}", qr_is_public, share_url);
 
+                    let tmpl_clean_name = TemplateConfig::normalize_base_name(&template.name);
+                    let tmpl_paper = template.effective_paper_size().to_string();
                     let new_session = PhotoSession {
                         id: session_id.clone(),
                         created_at: Utc::now().to_rfc3339(),
@@ -820,6 +906,10 @@ impl BoothController {
                         upload_status: "PENDING".to_string(),
                         printed_copies: 0,
                         event_id: event_id.clone(),
+                        customer_name: clean_name.clone(),
+                        customer_phone: clean_phone.clone(),
+                        template_name: tmpl_clean_name,
+                        template_paper: tmpl_paper,
                     };
 
                     let share_url_for_qr = share_url.clone();
@@ -834,6 +924,17 @@ impl BoothController {
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("QR/DB task panicked: {}", e)));
 
+                    // Generate standalone Ping-Pong animated GIF in background (non-blocking for ResultView)
+                    let gif_poses: Vec<PathBuf> = (1..=total_shots)
+                        .map(|idx| raw_dir.join(format!("session_{}_pose_{}.jpg", session_id, idx)))
+                        .collect();
+                    let gif_dest = composite_path.with_extension("gif");
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = CompositorService::generate_standalone_gif(&gif_poses, &gif_dest) {
+                            warn!("Standalone GIF generation skipped: {:?}", e);
+                        }
+                    });
+
                     // Update Active Session state
                     {
                         let mut act = active_session.lock().await;
@@ -841,6 +942,8 @@ impl BoothController {
                             session_id: session_id.clone(),
                             composite_path: composite_path.clone(),
                             is_strip_2x6: template.is_strip_2x6,
+                            customer_name: clean_name.clone(),
+                            customer_phone: clean_phone.clone(),
                         });
                     }
 
@@ -1052,6 +1155,12 @@ impl BoothController {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = window_weak.upgrade() {
                     w.set_is_session_transitioning(false);
+                    w.set_customer_name("".into());
+                    w.set_customer_phone("".into());
+                    w.set_show_customer_name_error(false);
+                    if w.get_idle_backdrop_has_image() {
+                        w.set_idle_backdrop_active(true);
+                    }
                     w.set_current_state(AppState::Idle);
                     w.set_status_message("".into());
                 }
@@ -1092,15 +1201,25 @@ impl BoothController {
                 window: window_weak,
                 armed: true,
             };
-            {
+            let (saved_name, saved_phone) = {
                 let mut act = active_session.lock().await;
+                let info = act
+                    .as_ref()
+                    .map(|a| (a.customer_name.clone(), a.customer_phone.clone()))
+                    .unwrap_or_else(|| ("Guest".to_string(), String::new()));
                 *act = None;
-            }
+                info
+            };
             is_running_flag.store(false, Ordering::SeqCst);
 
             // Disarm before handing off to handle_start_session, which takes ownership of the flags/guards
             transition_guard.armed = false;
-            self_clone.handle_start_session();
+            let name_for_start = if saved_name.is_empty() {
+                "Guest".to_string()
+            } else {
+                saved_name
+            };
+            self_clone.handle_start_session(name_for_start, saved_phone);
         });
     }
 }
@@ -1211,6 +1330,8 @@ mod tests {
                 session_id: "s1".into(),
                 composite_path: PathBuf::from("nonexistent.jpg"),
                 is_strip_2x6: false,
+                customer_name: "Ali".into(),
+                customer_phone: "012-345".into(),
             });
         }
 
@@ -1265,6 +1386,8 @@ mod tests {
                 session_id: "s2".into(),
                 composite_path: PathBuf::from("nonexistent.jpg"),
                 is_strip_2x6: false,
+                customer_name: "Bob".into(),
+                customer_phone: "".into(),
             });
         }
 
@@ -1289,7 +1412,7 @@ mod tests {
         let (bc, cfg, test_dir) = make_test_booth(Vec::new());
         // Select a template immediately before starting session (even with empty template list)
         bc.handle_select_template("custom-strip-id".to_string());
-        bc.handle_start_session();
+        bc.handle_start_session("Alice".to_string(), "012345".to_string());
 
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert!(
@@ -1377,20 +1500,28 @@ mod tests {
             make_test_booth_with(TemplateConfig::default_templates(), cam, Box::new(MockPrinter::new()));
         cfg.write().await.countdown_seconds = 0;
 
+        // Empty customer name must be rejected cleanly without starting session
+        bc.handle_start_session("   ".to_string(), "012".to_string());
+        assert!(!bc.is_session_running.load(Ordering::SeqCst));
+        assert!(!bc.is_session_transitioning.load(Ordering::SeqCst));
+
         // Hold config write lock so Task 1 stays blocked before transitioning to Capture
         let cfg_guard = cfg.write().await;
-        bc.handle_start_session();
+        bc.handle_start_session("Bob".to_string(), "".to_string());
         assert!(bc.is_session_running.load(Ordering::SeqCst));
         assert!(bc.is_session_transitioning.load(Ordering::SeqCst));
 
         tokio::task::yield_now().await;
 
         // Duplicate start call (failed CAS) must NOT clear in-flight is_session_transitioning
-        bc.handle_start_session();
+        bc.handle_start_session("Bob".to_string(), "".to_string());
         assert!(
             bc.is_session_transitioning.load(Ordering::SeqCst),
             "Duplicate start_session must preserve active is_session_transitioning flag"
         );
+        assert!(BoothController::should_activate_backdrop(300, 300));
+        assert!(!BoothController::should_activate_backdrop(299, 300));
+        assert!(!BoothController::should_activate_backdrop(999, 0));
 
         drop(cfg_guard);
         for _ in 0..80 {
@@ -1434,6 +1565,8 @@ mod tests {
                 session_id: "sess-active-print".into(),
                 composite_path: test_dir.join("comp.jpg"),
                 is_strip_2x6: false,
+                customer_name: "Test".into(),
+                customer_phone: String::new(),
             });
         }
 

@@ -4,15 +4,22 @@ import { KioskChipButton } from "../components/kiosk_chip_button.slint";
 import { SparkleIcon, CameraIcon, PrinterIcon, QrIcon, ArrowLeftIcon } from "../components/icons.slint";
 
 export component IdleView {
-    callback start_session();
+    callback start_session(string, string);
     callback back_to_events();
     callback select_template(string);
+    callback idle_activity();
 
     in property <string> active_template_id: "default-4r-3pose";
     in property <bool> allow_guest_layout_choice: true;
     in property <[EventTemplateItem]> event_templates: [];
     in property <string> status_message: "";
     in property <bool> is_session_transitioning: false;
+    in-out property <string> customer_name: "";
+    in-out property <string> customer_phone: "";
+    in-out property <bool> show_customer_name_error: false;
+    in-out property <bool> backdrop_active: false;
+    in property <bool> backdrop_has_image: false;
+    in property <image> backdrop_image;
     property <int> template_page: 0;
     property <int> total_pages: max(1, ceil(root.event_templates.length / 3));
 
@@ -45,7 +52,7 @@ export component IdleView {
         // Main Center Attract Container
         VerticalLayout {
             alignment: center;
-            spacing: 28px;
+            spacing: 18px;
 
             // Brand / Title badge
             HorizontalLayout {
@@ -84,7 +91,7 @@ export component IdleView {
             Text {
                 text: "Capture The Moment";
                 color: Theme.text_primary;
-                font-size: 64px;
+                font-size: 54px;
                 font-weight: 800;
                 horizontal-alignment: center;
             }
@@ -354,6 +361,94 @@ export component IdleView {
                 }
             }
 
+            // Guest Identity Inputs (Name required + Phone optional)
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 560px;
+                    height: 50px;
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        Rectangle {
+                            horizontal-stretch: 1.35;
+                            height: 50px;
+                            border-radius: Theme.radius_md;
+                            background: #0f172a;
+                            border-width: (root.show_customer_name_error || ti_cname.has-focus) ? 2px : 1px;
+                            border-color: root.show_customer_name_error ? Theme.error : (ti_cname.has-focus ? Theme.primary : Theme.border_highlight);
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Rectangle {
+                                    if root.customer_name == "" : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "Your Name *";
+                                        color: root.show_customer_name_error ? #fca5a5 : Theme.text_muted;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
+                                    ti_cname := TextInput {
+                                        width: 100%;
+                                        height: 100%;
+                                        text <=> root.customer_name;
+                                        enabled: !root.is_session_transitioning;
+                                        single-line: true;
+                                        color: Theme.text_primary;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        edited => {
+                                            root.show_customer_name_error = false;
+                                            root.idle_activity();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1.0;
+                            height: 50px;
+                            border-radius: Theme.radius_md;
+                            background: #0f172a;
+                            border-width: ti_cphone.has-focus ? 2px : 1px;
+                            border-color: ti_cphone.has-focus ? Theme.primary : Theme.border_highlight;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                Rectangle {
+                                    if root.customer_phone == "" : Text {
+                                        width: 100%;
+                                        height: 100%;
+                                        text: "Phone (Optional)";
+                                        color: Theme.text_muted;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
+                                    ti_cphone := TextInput {
+                                        width: 100%;
+                                        height: 100%;
+                                        text <=> root.customer_phone;
+                                        input-type: number;
+                                        enabled: !root.is_session_transitioning;
+                                        single-line: true;
+                                        color: Theme.text_primary;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        edited => {
+                                            root.idle_activity();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Call To Action Button
             HorizontalLayout {
                 alignment: center;
@@ -363,14 +458,15 @@ export component IdleView {
                     font_size: 24px;
                     width: 360px;
                     btn_width: 360px;
-                    btn_height: 80px;
+                    btn_height: 74px;
                     primary: true;
                     enabled: !root.is_session_transitioning;
                     busy: root.is_session_transitioning;
 
                     clicked => {
                         if (!root.is_session_transitioning) {
-                            root.start_session();
+                            root.idle_activity();
+                            root.start_session(root.customer_name, root.customer_phone);
                         }
                     }
                 }
@@ -418,6 +514,51 @@ export component IdleView {
                 width: 18px;
                 height: 18px;
                 icon_color: Theme.text_secondary;
+            }
+        }
+
+        // Quick Button to Show Backdrop Poster (Top-Right Corner when Backdrop is configured)
+        if root.backdrop_has_image && !root.backdrop_active : KioskChipButton {
+            x: parent.width - self.width - 16px;
+            y: 16px;
+            width: 112px;
+            height: 40px;
+            radius: Theme.radius_pill;
+            text: "Backdrop";
+            font_size: 12px;
+            font-weight: 800;
+            enabled: !root.is_session_transitioning;
+            bg: rgba(30, 41, 59, 0.85);
+            hover_bg: #253349;
+            pressed_bg: #334155;
+            border_col: Theme.border_highlight;
+            text_col: #c7d2fe;
+            clicked => {
+                root.backdrop_active = true;
+            }
+        }
+
+        // Pure Full-Screen Custom Event Backdrop Poster (No text overlay; tap anywhere to enter menu)
+        if root.backdrop_has_image && root.backdrop_active : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #000000;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.backdrop_image;
+                image-fit: contain;
+            }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.backdrop_active = false;
+                    root.idle_activity();
+                }
             }
         }
     }

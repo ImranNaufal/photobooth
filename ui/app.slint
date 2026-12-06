@@ -56,8 +56,19 @@ export component AppWindow inherits Window {
     in-out property <bool> is_saving_settings: false;
     in-out property <bool> is_creating_template: false;
     in-out property <bool> is_deleting_template: false;
+    in-out property <bool> is_uploading_backdrop: false;
     in-out property <string> new_event_name: "";
     in-out property <bool> show_new_event_name_error: false;
+    in-out property <string> customer_name: "";
+    in-out property <string> customer_phone: "";
+    in-out property <bool> show_customer_name_error: false;
+    in-out property <bool> idle_backdrop_active: false;
+    in-out property <bool> idle_backdrop_has_image: false;
+    in-out property <image> idle_backdrop_image;
+    in-out property <string> backdrop_filename: "";
+    in-out property <int> backdrop_idle_seconds: 300;
+    in-out property <string> history_search_query: "";
+    in-out property <string> edit_template_name_text: "";
     in-out property <bool> event_show_archived_tab: false;
     in-out property <string> event_search_query: "";
 
@@ -115,8 +126,9 @@ export component AppWindow inherits Window {
     property <string> admin_entered_pin: "";
 
     // Public Callbacks required by PRD
-    callback start_session();
+    callback start_session(string, string);
     callback cancel_session();
+    callback idle_activity();
     callback print_current_session(int);
     callback finish_session();
     callback retake_session();
@@ -150,7 +162,12 @@ export component AppWindow inherits Window {
     callback select_event_template(string);
     callback delete_event_template(string);
     callback load_event_history(string);
+    callback filter_history(string);
     callback select_history_session(string, string);
+    callback rename_template(string);
+    callback upload_event_backdrop();
+    callback clear_event_backdrop();
+    callback set_backdrop_timeout(int);
     callback open_event_folder(string);
     callback open_file_in_viewer(string);
     callback reprint_history_item(string, bool, int);
@@ -191,6 +208,7 @@ export component AppWindow inherits Window {
         event_history_items: root.event_history_items;
         selected_history_index <=> root.selected_history_index;
         history_copies_text <=> root.history_copies_text;
+        history_search_query <=> root.history_search_query;
         history_preview_image: root.history_preview_image;
         history_qr_image: root.history_qr_image;
 
@@ -235,6 +253,9 @@ export component AppWindow inherits Window {
         load_event_history(id) => {
             root.load_event_history(id);
         }
+        filter_history(q) => {
+            root.filter_history(q);
+        }
         select_history_session(comp, url) => {
             root.select_history_session(comp, url);
         }
@@ -258,13 +279,22 @@ export component AppWindow inherits Window {
         event_templates: root.event_templates;
         status_message: root.status_message;
         is_session_transitioning: root.is_session_transitioning;
+        customer_name <=> root.customer_name;
+        customer_phone <=> root.customer_phone;
+        show_customer_name_error <=> root.show_customer_name_error;
+        backdrop_active <=> root.idle_backdrop_active;
+        backdrop_has_image: root.idle_backdrop_has_image;
+        backdrop_image: root.idle_backdrop_image;
         select_template(id) => {
             root.active_template_id = id;
+            root.idle_activity();
             root.select_template_live(id);
         }
-        start_session => {
-            root.is_session_transitioning = true;
-            root.start_session();
+        idle_activity => {
+            root.idle_activity();
+        }
+        start_session(cname, cphone) => {
+            root.start_session(cname, cphone);
         }
         back_to_events => {
             root.return_to_event_hub();
@@ -328,7 +358,11 @@ export component AppWindow inherits Window {
         active_paper_size: root.active_paper_size;
         active_orientation: root.active_orientation;
         active_template_name: root.active_template_name;
+        edit_template_name_text <=> root.edit_template_name_text;
         active_template_overlay: root.active_template_overlay;
+        backdrop_filename: root.backdrop_filename;
+        backdrop_idle_seconds: root.backdrop_idle_seconds;
+        is_uploading_backdrop: root.is_uploading_backdrop;
         template_canvas_width: root.template_canvas_width;
         template_canvas_height: root.template_canvas_height;
         template_preview_image: root.template_preview_image;
@@ -399,6 +433,19 @@ export component AppWindow inherits Window {
         }
         create_event_template => {
             root.create_event_template();
+        }
+        rename_template(new_name) => {
+            root.rename_template(new_name);
+        }
+        upload_event_backdrop => {
+            root.is_uploading_backdrop = true;
+            root.upload_event_backdrop();
+        }
+        clear_event_backdrop => {
+            root.clear_event_backdrop();
+        }
+        set_backdrop_timeout(secs) => {
+            root.set_backdrop_timeout(secs);
         }
         select_event_template(id) => {
             root.select_event_template(id);

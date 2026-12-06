@@ -10,7 +10,11 @@ export component AdminModal {
     in property <string> active_paper_size: "4R";
     in property <string> active_orientation: "Landscape";
     in property <string> active_template_name: "";
+    in-out property <string> edit_template_name_text: "";
     in property <string> active_template_overlay: "";
+    in property <string> backdrop_filename: "";
+    in property <int> backdrop_idle_seconds: 300;
+    in property <bool> is_uploading_backdrop: false;
     in property <int> template_canvas_width: 1800;
     in property <int> template_canvas_height: 1200;
     in property <image> template_preview_image;
@@ -64,6 +68,10 @@ export component AdminModal {
     callback duplicate_box_set();
     callback reset_template_preset();
     callback create_event_template();
+    callback rename_template(string);
+    callback upload_event_backdrop();
+    callback clear_event_backdrop();
+    callback set_backdrop_timeout(int);
     callback select_event_template(string);
     callback delete_event_template(string);
     callback change_countdown(int);
@@ -287,10 +295,10 @@ export component AdminModal {
 
         // View 2A: Unlocked - Hardware & Settings Configuration Panel
         if root.is_unlocked && !root.show_template_editor && !root.show_live_camera : VerticalLayout {
-            y: 126px;
-            width: 840px;
+            y: 96px;
+            width: 860px;
             x: (parent.width - self.width) / 2;
-            spacing: 12px;
+            spacing: 10px;
 
             // Setting 1: Hardware Mode Toggle
             Rectangle {
@@ -608,6 +616,96 @@ export component AdminModal {
                             border_col: Theme.border;
                             text_col: #f8fafc;
                             clicked => { root.check_for_updates(); }
+                        }
+                    }
+                }
+            }
+
+            // Setting 6: Event Backdrop Poster & Auto-Idle Timeout
+            Rectangle {
+                height: 70px;
+                border-radius: Theme.radius_md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: root.backdrop_filename != "" ? rgba(99, 102, 241, 0.55) : Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: space-between;
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Idle Backdrop Poster (" + root.active_event_name + ")";
+                            color: Theme.text_primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: (root.backdrop_filename != "" ? ("Poster: " + root.backdrop_filename) : "No backdrop poster uploaded")
+                                + "  •  Auto-idle: "
+                                + (root.backdrop_idle_seconds == 0 ? "Off" : (round(root.backdrop_idle_seconds / 60) + "m"));
+                            color: root.backdrop_filename != "" ? #a5b4fc : Theme.text_secondary;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+
+                        for opt in [
+                            { lbl: "2m", secs: 120 },
+                            { lbl: "5m", secs: 300 },
+                            { lbl: "10m", secs: 600 },
+                            { lbl: "Off", secs: 0 },
+                        ] : KioskChipButton {
+                            width: 42px;
+                            height: 34px;
+                            radius: Theme.radius_sm;
+                            text: opt.lbl;
+                            font_size: 11px;
+                            font_weight: 800;
+                            bg: root.backdrop_idle_seconds == opt.secs ? Theme.primary : #0f172a;
+                            hover_bg: root.backdrop_idle_seconds == opt.secs ? #4f46e5 : #1e293b;
+                            pressed_bg: root.backdrop_idle_seconds == opt.secs ? #4338ca : #334155;
+                            border_col: root.backdrop_idle_seconds == opt.secs ? Theme.primary : Theme.border;
+                            text_col: #ffffff;
+                            clicked => { root.set_backdrop_timeout(opt.secs); }
+                        }
+
+                        KioskChipButton {
+                            width: 112px;
+                            height: 34px;
+                            radius: Theme.radius_pill;
+                            text: "Upload Poster";
+                            busy_text: "Loading...";
+                            font_size: 12px;
+                            font-weight: 800;
+                            enabled: !root.is_uploading_backdrop;
+                            busy: root.is_uploading_backdrop;
+                            bg: #0284c7;
+                            hover_bg: #0369a1;
+                            pressed_bg: #075985;
+                            border_col: #38bdf8;
+                            text_col: #ffffff;
+                            clicked => { root.upload_event_backdrop(); }
+                        }
+
+                        if root.backdrop_filename != "" : KioskChipButton {
+                            width: 68px;
+                            height: 34px;
+                            radius: Theme.radius_pill;
+                            text: "Clear";
+                            font_size: 12px;
+                            font_weight: 800;
+                            bg: rgba(239, 68, 68, 0.18);
+                            hover_bg: rgba(239, 68, 68, 0.32);
+                            pressed_bg: rgba(239, 68, 68, 0.48);
+                            border_col: Theme.error;
+                            text_col: #fca5a5;
+                            clicked => { root.clear_event_backdrop(); }
                         }
                     }
                 }
@@ -1189,6 +1287,71 @@ export component AdminModal {
                         padding: 18px;
                         spacing: 14px;
                         alignment: start;
+
+                        // Editable Template Name + Auto Type Tag (2R / 4R)
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: Theme.radius_sm;
+                                    background: #0f172a;
+                                    border-width: ti_tname.has-focus ? 2px : 1px;
+                                    border-color: ti_tname.has-focus ? Theme.primary : Theme.border_highlight;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Rectangle {
+                                            if root.edit_template_name_text == "" : Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "Template Name...";
+                                                color: Theme.text_muted;
+                                                font-size: 13px;
+                                                vertical-alignment: center;
+                                            }
+                                            ti_tname := TextInput {
+                                                width: 100%;
+                                                height: 100%;
+                                                text <=> root.edit_template_name_text;
+                                                single-line: true;
+                                                color: Theme.text_primary;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                                accepted => {
+                                                    root.rename_template(root.edit_template_name_text);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                KioskChipButton {
+                                    width: 90px;
+                                    height: 36px;
+                                    radius: Theme.radius_sm;
+                                    text: "Save Name";
+                                    font_size: 12px;
+                                    font_weight: 800;
+                                    bg: #0f172a;
+                                    hover_bg: rgba(99, 102, 241, 0.22);
+                                    pressed_bg: rgba(99, 102, 241, 0.36);
+                                    border_col: Theme.primary;
+                                    text_col: #a5b4fc;
+                                    clicked => { root.rename_template(root.edit_template_name_text); }
+                                }
+                            }
+                            Text {
+                                text: "Auto Type: " + (root.edit_template_name_text != "" ? root.edit_template_name_text : root.active_template_name)
+                                    + " • " + root.active_paper_size + " (" + root.active_orientation + ")";
+                                color: root.active_paper_size == "2R" ? #f472b6 : #a5b4fc;
+                                font-size: 11px;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+                        }
 
                         // Paper Size & Orientation (clean equal-width grid)
                         HorizontalLayout {

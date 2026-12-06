@@ -1,4 +1,5 @@
-use image::{imageops, ImageBuffer, Rgba, RgbaImage};
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::{imageops, Delay, Frame, ImageBuffer, Rgba, RgbaImage};
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,5 +253,101 @@ impl CompositorService {
             return with_jfif;
         }
         out
+    }
+
+    /// Generates a standalone ping-pong animated GIF (max 640px wide, no template frame overlay)
+    /// from the captured raw pose photos and saves it atomically to `dest_gif_path`.
+    pub fn generate_standalone_gif(
+        pose_paths: &[PathBuf],
+        dest_gif_path: &Path,
+    ) -> anyhow::Result<PathBuf> {
+        let mut decoded_frames: Vec<RgbaImage> = Vec::with_capacity(pose_paths.len());
+        let mut target_dims: Option<(u32, u32)> = None;
+
+        for p in pose_paths {
+            if !p.exists() {
+                continue;
+            }
+            let dyn_img = image::open(p)?;
+            let resized = match target_dims {
+                None => {
+                    let r = dyn_img.resize(640, 640, imageops::FilterType::Triangle).to_rgba8();
+                    target_dims = Some((r.width(), r.height()));
+                    r
+                }
+                Some((tw, th)) => dyn_img
+                    .resize_exact(tw, th, imageops::FilterType::Triangle)
+                    .to_rgba8(),
+            };
+            decoded_frames.push(resized);
+        }
+
+        if decoded_frames.is_empty() {
+            anyhow::bail!("No readable pose photos found to build GIF");
+        }
+
+        // Ping-Pong order: [0, 1, 2, 1] for 3 poses (or forward cycle for 1-2 poses)
+        let mut order: Vec<usize> = (0..decoded_frames.len()).collect();
+        if decoded_frames.len() >= 3 {
+            for idx in (1..decoded_frames.len() - 1).rev() {
+                order.push(idx);
+            }
+        }
+
+        if let Some(parent) = dest_gif_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut gif_bytes: Vec<u8> = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut gif_bytes, 10);
+            encoder.set_repeat(Repeat::Infinite)?;
+            let delay = Delay::from_numer_denom_ms(450, 1);
+            for &idx in &order {
+                let frame = Frame::from_parts(decoded_frames[idx].clone(), 0, 0, delay);
+                encoder.encode_frame(frame)?;
+            }
+        }
+
+        let tmp_path = dest_gif_path.with_extension("gif.tmp");
+        fs::write(&tmp_path, &gif_bytes)?;
+        fs::rename(&tmp_path, dest_gif_path)?;
+        info!(
+            "Generated standalone ping-pong GIF ({} bytes, {} frames) at {:?}",
+            gif_bytes.len(),
+            order.len(),
+            dest_gif_path
+        );
+        Ok(dest_gif_path.to_path_buf())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn test_generate_standalone_gif_ping_pong() {
+        let dir = std::env::temp_dir().join(format!("pb_gif_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut paths = Vec::new();
+        for (i, rgb) in [[220u8, 40, 40], [40u8, 200, 80], [50u8, 90, 230]]
+            .iter()
+            .enumerate()
+        {
+            let p = dir.join(format!("pose_{}.jpg", i + 1));
+            let img = ImageBuffer::from_pixel(120, 80, image::Rgb(*rgb));
+            img.save(&p).unwrap();
+            paths.push(p);
+        }
+
+        let gif_out = dir.join("session_test.gif");
+        CompositorService::generate_standalone_gif(&paths, &gif_out).unwrap();
+        let bytes = fs::read(&gif_out).unwrap();
+        assert!(bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"));
+        assert!(bytes.len() > 200);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

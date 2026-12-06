@@ -13,7 +13,7 @@ pub struct PrintStatsSummary {
 
 pub const DEFAULT_DB_PATH: &str = "booth_sessions.db";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PhotoSession {
     pub id: String,
     pub created_at: String,
@@ -24,6 +24,34 @@ pub struct PhotoSession {
     pub printed_copies: u32,
     #[serde(default)]
     pub event_id: String,
+    #[serde(default)]
+    pub customer_name: String,
+    #[serde(default)]
+    pub customer_phone: String,
+    #[serde(default)]
+    pub template_name: String,
+    #[serde(default)]
+    pub template_paper: String,
+}
+
+const SESSION_SELECT_COLS: &str =
+    "id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id, customer_name, customer_phone, template_name, template_paper";
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhotoSession> {
+    Ok(PhotoSession {
+        id: row.get(0)?,
+        created_at: row.get(1)?,
+        template_id: row.get(2)?,
+        composite_path: row.get(3)?,
+        share_url: row.get(4)?,
+        upload_status: row.get(5)?,
+        printed_copies: row.get(6)?,
+        event_id: row.get(7).unwrap_or_default(),
+        customer_name: row.get(8).unwrap_or_default(),
+        customer_phone: row.get(9).unwrap_or_default(),
+        template_name: row.get(10).unwrap_or_default(),
+        template_paper: row.get(11).unwrap_or_default(),
+    })
 }
 
 pub struct SessionModel {
@@ -54,15 +82,24 @@ impl SessionModel {
                 share_url TEXT NOT NULL,
                 upload_status TEXT NOT NULL,
                 printed_copies INTEGER NOT NULL DEFAULT 0,
-                event_id TEXT NOT NULL DEFAULT ''
+                event_id TEXT NOT NULL DEFAULT '',
+                customer_name TEXT NOT NULL DEFAULT '',
+                customer_phone TEXT NOT NULL DEFAULT '',
+                template_name TEXT NOT NULL DEFAULT '',
+                template_paper TEXT NOT NULL DEFAULT ''
             )",
             [],
         )?;
-        // Safe migration for existing databases without event_id column
-        let _ = conn.execute(
+        // Safe additive migrations for older databases
+        for alter in [
             "ALTER TABLE sessions ADD COLUMN event_id TEXT NOT NULL DEFAULT ''",
-            [],
-        );
+            "ALTER TABLE sessions ADD COLUMN customer_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE sessions ADD COLUMN customer_phone TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE sessions ADD COLUMN template_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE sessions ADD COLUMN template_paper TEXT NOT NULL DEFAULT ''",
+        ] {
+            let _ = conn.execute(alter, []);
+        }
         info!("SQLite database initialized successfully.");
         Ok(())
     }
@@ -73,8 +110,8 @@ impl SessionModel {
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
         conn.execute(
-            "INSERT INTO sessions (id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO sessions (id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id, customer_name, customer_phone, template_name, template_paper)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 session.id,
                 session.created_at,
@@ -83,7 +120,11 @@ impl SessionModel {
                 session.share_url,
                 session.upload_status,
                 session.printed_copies,
-                session.event_id
+                session.event_id,
+                session.customer_name,
+                session.customer_phone,
+                session.template_name,
+                session.template_paper
             ],
         )?;
         info!("Session created in DB: {}", session.id);
@@ -148,23 +189,12 @@ impl SessionModel {
             .conn
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id
-             FROM sessions WHERE id = ?1",
-        )?;
+        let sql = format!("SELECT {} FROM sessions WHERE id = ?1", SESSION_SELECT_COLS);
+        let mut stmt = conn.prepare(&sql)?;
 
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
-            Ok(Some(PhotoSession {
-                id: row.get(0)?,
-                created_at: row.get(1)?,
-                template_id: row.get(2)?,
-                composite_path: row.get(3)?,
-                share_url: row.get(4)?,
-                upload_status: row.get(5)?,
-                printed_copies: row.get(6)?,
-                event_id: row.get(7).unwrap_or_default(),
-            }))
+            Ok(Some(row_to_session(row)?))
         } else {
             Ok(None)
         }
@@ -221,23 +251,13 @@ impl SessionModel {
             .conn
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id
-             FROM sessions WHERE event_id = ?1 ORDER BY created_at DESC",
-        )?;
+        let sql = format!(
+            "SELECT {} FROM sessions WHERE event_id = ?1 ORDER BY created_at DESC",
+            SESSION_SELECT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
 
-        let iter = stmt.query_map(params![event_id], |row| {
-            Ok(PhotoSession {
-                id: row.get(0)?,
-                created_at: row.get(1)?,
-                template_id: row.get(2)?,
-                composite_path: row.get(3)?,
-                share_url: row.get(4)?,
-                upload_status: row.get(5)?,
-                printed_copies: row.get(6)?,
-                event_id: row.get(7).unwrap_or_default(),
-            })
-        })?;
+        let iter = stmt.query_map(params![event_id], row_to_session)?;
 
         let mut results = Vec::new();
         for s in iter {
@@ -252,23 +272,13 @@ impl SessionModel {
             .conn
             .lock()
             .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, created_at, template_id, composite_path, share_url, upload_status, printed_copies, event_id
-             FROM sessions WHERE upload_status = 'PENDING'",
-        )?;
+        let sql = format!(
+            "SELECT {} FROM sessions WHERE upload_status = 'PENDING'",
+            SESSION_SELECT_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
 
-        let session_iter = stmt.query_map([], |row| {
-            Ok(PhotoSession {
-                id: row.get(0)?,
-                created_at: row.get(1)?,
-                template_id: row.get(2)?,
-                composite_path: row.get(3)?,
-                share_url: row.get(4)?,
-                upload_status: row.get(5)?,
-                printed_copies: row.get(6)?,
-                event_id: row.get(7).unwrap_or_default(),
-            })
-        })?;
+        let session_iter = stmt.query_map([], row_to_session)?;
 
         let mut results = Vec::new();
         for s in session_iter {
@@ -293,7 +303,43 @@ mod tests {
             upload_status: "PENDING".to_string(),
             printed_copies,
             event_id: event_id.to_string(),
+            customer_name: "Amirul".to_string(),
+            customer_phone: "0123456789".to_string(),
+            template_name: "Wedding Frame".to_string(),
+            template_paper: "2R".to_string(),
         }
+    }
+
+    #[test]
+    fn test_session_customer_and_template_snapshot_roundtrip() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Simulate legacy table before additive columns
+        conn.execute(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                template_id TEXT NOT NULL,
+                composite_path TEXT NOT NULL,
+                share_url TEXT NOT NULL,
+                upload_status TEXT NOT NULL,
+                printed_copies INTEGER NOT NULL DEFAULT 0,
+                event_id TEXT NOT NULL DEFAULT ''
+            )",
+            [],
+        )
+        .unwrap();
+        let model = SessionModel {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        model.init_db().unwrap();
+
+        let s = make_session("cust-1", "2026-12-06T12:00:00Z", "ev-1", 2);
+        model.create_session(&s).unwrap();
+        let fetched = model.get_session("cust-1").unwrap().unwrap();
+        assert_eq!(fetched.customer_name, "Amirul");
+        assert_eq!(fetched.customer_phone, "0123456789");
+        assert_eq!(fetched.template_name, "Wedding Frame");
+        assert_eq!(fetched.template_paper, "2R");
     }
 
     #[test]
