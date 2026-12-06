@@ -382,6 +382,18 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let ac = admin_controller.clone();
+        window.on_undo_template(move || {
+            ac.handle_undo_template();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
+        window.on_redo_template(move || {
+            ac.handle_redo_template();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
         window.on_upload_event_backdrop(move || {
             ac.handle_upload_event_backdrop();
         });

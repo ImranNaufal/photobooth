@@ -102,6 +102,8 @@ export component AppWindow inherits Window {
     in-out property <bool> hw_printer_ok: true;
     in-out property <string> hw_printer_text: "";
     in-out property <int> selected_template_box: 0;
+    in-out property <int> template_undo_count: 0;
+    in-out property <int> template_redo_count: 0;
     in-out property <bool> admin_show_template_editor: false;
     in-out property <bool> admin_show_live_camera: false;
 
@@ -165,6 +167,8 @@ export component AppWindow inherits Window {
     callback filter_history(string);
     callback select_history_session(string, string);
     callback rename_template(string);
+    callback undo_template();
+    callback redo_template();
     callback upload_event_backdrop();
     callback clear_event_backdrop();
     callback set_backdrop_timeout(int);
@@ -369,6 +373,8 @@ export component AppWindow inherits Window {
         template_slots: root.template_slots;
         event_templates: root.event_templates;
         selected_template_box <=> root.selected_template_box;
+        template_undo_count: root.template_undo_count;
+        template_redo_count: root.template_redo_count;
         show_template_editor <=> root.admin_show_template_editor;
         live_view_image: root.live_view_image;
         show_live_camera <=> root.admin_show_live_camera;
@@ -436,6 +442,12 @@ export component AppWindow inherits Window {
         }
         rename_template(new_name) => {
             root.rename_template(new_name);
+        }
+        undo_template => {
+            root.undo_template();
+        }
+        redo_template => {
+            root.redo_template();
         }
         upload_event_backdrop => {
             root.is_uploading_backdrop = true;

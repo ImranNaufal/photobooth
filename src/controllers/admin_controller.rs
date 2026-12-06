@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,86 @@ impl Drop for AdminBusyGuard {
     }
 }
 
+const MAX_TEMPLATE_UNDO_STEPS: usize = 30;
+
+/// Captures a reversible snapshot of a template and any linked event paper/orientation metadata.
+#[derive(Debug, Clone)]
+struct TemplateSnapshot {
+    template: TemplateConfig,
+    event_paper_orient: Option<(String, String)>,
+    selected_box: usize,
+    action_label: String,
+}
+
+#[derive(Debug, Default)]
+struct TemplateUndoStack {
+    undo: Vec<TemplateSnapshot>,
+    redo: Vec<TemplateSnapshot>,
+}
+
+/// Manages bounded per-template undo/redo stacks in memory.
+#[derive(Debug, Default)]
+struct TemplateHistoryStore {
+    stacks: HashMap<String, TemplateUndoStack>,
+}
+
+impl TemplateHistoryStore {
+    fn record_if_changed(
+        &mut self,
+        template_id: &str,
+        before: TemplateSnapshot,
+        after_tmpl: &TemplateConfig,
+        after_event_po: Option<&(String, String)>,
+    ) -> bool {
+        if &before.template == after_tmpl && before.event_paper_orient.as_ref() == after_event_po {
+            return false;
+        }
+        let stack = self.stacks.entry(template_id.to_string()).or_default();
+        stack.undo.push(before);
+        if stack.undo.len() > MAX_TEMPLATE_UNDO_STEPS {
+            let overflow = stack.undo.len() - MAX_TEMPLATE_UNDO_STEPS;
+            stack.undo.drain(0..overflow);
+        }
+        stack.redo.clear();
+        true
+    }
+
+    fn undo(&mut self, template_id: &str, mut current: TemplateSnapshot) -> Option<TemplateSnapshot> {
+        let stack = self.stacks.get_mut(template_id)?;
+        let target = stack.undo.pop()?;
+        current.action_label = target.action_label.clone();
+        stack.redo.push(current);
+        if stack.redo.len() > MAX_TEMPLATE_UNDO_STEPS {
+            let overflow = stack.redo.len() - MAX_TEMPLATE_UNDO_STEPS;
+            stack.redo.drain(0..overflow);
+        }
+        Some(target)
+    }
+
+    fn redo(&mut self, template_id: &str, mut current: TemplateSnapshot) -> Option<TemplateSnapshot> {
+        let stack = self.stacks.get_mut(template_id)?;
+        let target = stack.redo.pop()?;
+        current.action_label = target.action_label.clone();
+        stack.undo.push(current);
+        if stack.undo.len() > MAX_TEMPLATE_UNDO_STEPS {
+            let overflow = stack.undo.len() - MAX_TEMPLATE_UNDO_STEPS;
+            stack.undo.drain(0..overflow);
+        }
+        Some(target)
+    }
+
+    fn counts(&self, template_id: &str) -> (i32, i32) {
+        self.stacks
+            .get(template_id)
+            .map(|s| (s.undo.len() as i32, s.redo.len() as i32))
+            .unwrap_or((0, 0))
+    }
+
+    fn remove(&mut self, template_id: &str) {
+        self.stacks.remove(template_id);
+    }
+}
+
 pub struct AdminController {
     window: slint::Weak<AppWindow>,
     config: Arc<RwLock<AppConfig>>,
@@ -62,6 +143,7 @@ pub struct AdminController {
     templates: Arc<RwLock<Vec<TemplateConfig>>>,
     events: Arc<RwLock<Vec<EventConfig>>>,
     pending_update: Arc<TokioMutex<Option<VersionInfo>>>,
+    template_history: Arc<TokioMutex<TemplateHistoryStore>>,
     is_testing_camera: Arc<AtomicBool>,
     is_testing_printer: Arc<AtomicBool>,
     is_checking_update: Arc<AtomicBool>,
@@ -90,6 +172,7 @@ impl AdminController {
             templates,
             events,
             pending_update: Arc::new(TokioMutex::new(None)),
+            template_history: Arc::new(TokioMutex::new(TemplateHistoryStore::default())),
             is_testing_camera: Arc::new(AtomicBool::new(false)),
             is_testing_printer: Arc::new(AtomicBool::new(false)),
             is_checking_update: Arc::new(AtomicBool::new(false)),
@@ -655,6 +738,172 @@ impl AdminController {
         });
     }
 
+    fn templates_file_for(cfg: &AppConfig) -> PathBuf {
+        cfg.config_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("templates.json"))
+            .unwrap_or_else(|| PathBuf::from("assets/templates/templates.json"))
+    }
+
+    fn events_file_for(cfg: &AppConfig) -> PathBuf {
+        cfg.config_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join("events.json"))
+            .unwrap_or_else(|| PathBuf::from(EVENTS_FILE_PATH))
+    }
+
+    async fn push_undo_redo_counts_ui(
+        window_weak: &slint::Weak<AppWindow>,
+        history_lock: &Arc<TokioMutex<TemplateHistoryStore>>,
+        template_id: &str,
+    ) {
+        let (undo_n, redo_n) = history_lock.lock().await.counts(template_id);
+        let win = window_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = win.upgrade() {
+                w.set_template_undo_count(undo_n);
+                w.set_template_redo_count(redo_n);
+            }
+        });
+    }
+
+    /// Reverts the active template to its previous snapshot.
+    pub fn handle_undo_template(&self) {
+        self.apply_template_history_step(false);
+    }
+
+    /// Re-applies the next snapshot on the active template's redo stack.
+    pub fn handle_redo_template(&self) {
+        self.apply_template_history_step(true);
+    }
+
+    fn apply_template_history_step(&self, is_redo: bool) {
+        let window_weak = self.window.clone();
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
+
+        tokio::spawn(async move {
+            let (active_id, active_event_id, tmpls_path, evs_path) = {
+                let cfg = config_lock.read().await;
+                (
+                    cfg.active_template_id.clone(),
+                    cfg.active_event_id.clone(),
+                    Self::templates_file_for(&cfg),
+                    Self::events_file_for(&cfg),
+                )
+            };
+
+            let curr_tmpl = {
+                let tmpls = templates_lock.read().await;
+                tmpls.iter().find(|t| t.id == active_id).cloned()
+            };
+            let Some(curr_tmpl) = curr_tmpl else { return };
+
+            let curr_ev_po = {
+                let evs = events_lock.read().await;
+                evs.iter()
+                    .find(|e| e.id == active_event_id)
+                    .map(|e| (e.paper_size.clone(), e.orientation.clone()))
+            };
+
+            let step = {
+                let mut hist = history_lock.lock().await;
+                let curr_snap = TemplateSnapshot {
+                    template: curr_tmpl,
+                    event_paper_orient: curr_ev_po.clone(),
+                    selected_box: 0,
+                    action_label: String::new(),
+                };
+                if is_redo {
+                    hist.redo(&active_id, curr_snap)
+                } else {
+                    hist.undo(&active_id, curr_snap)
+                }
+            };
+
+            let Some(target) = step else {
+                let msg = if is_redo {
+                    "Nothing to redo."
+                } else {
+                    "Nothing to undo."
+                };
+                let (undo_n, redo_n) = history_lock.lock().await.counts(&active_id);
+                let win = window_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = win.upgrade() {
+                        w.set_template_undo_count(undo_n);
+                        w.set_template_redo_count(redo_n);
+                        w.set_status_message(msg.into());
+                    }
+                });
+                return;
+            };
+
+            let restored_box = target.selected_box;
+            let verb = if is_redo { "Redid" } else { "Undid" };
+            let status_msg = if target.action_label.is_empty() {
+                format!("{} last change", verb)
+            } else {
+                format!("{}: {}", verb, target.action_label)
+            };
+
+            let tmpls_snapshot = {
+                let mut tmpls = templates_lock.write().await;
+                if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    *tmpl = target.template;
+                    Some(tmpls.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(tmpls_to_save) = tmpls_snapshot {
+                let path = tmpls_path;
+                let _ = tokio::task::spawn_blocking(move || {
+                    TemplateConfig::save_to_file(&tmpls_to_save, path)
+                })
+                .await;
+            }
+
+            if let Some((ref ev_paper, ref ev_orient)) = target.event_paper_orient {
+                if curr_ev_po.as_ref() != Some(&(ev_paper.clone(), ev_orient.clone())) {
+                    let evs_snapshot = {
+                        let mut evs = events_lock.write().await;
+                        if let Some(ev) = evs.iter_mut().find(|e| e.id == active_event_id) {
+                            ev.paper_size = ev_paper.clone();
+                            ev.orientation = ev_orient.clone();
+                            Some(evs.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(evs_to_save) = evs_snapshot {
+                        let path = evs_path;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            EventConfig::save_all(&evs_to_save, path)
+                        })
+                        .await;
+                    }
+                }
+            }
+
+            Self::push_template_editor_to_ui(
+                &window_weak,
+                &config_lock,
+                &templates_lock,
+                restored_box,
+                Some(status_msg),
+            )
+            .await;
+            Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
+                .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
+        });
+    }
+
     /// Updates paper size ("4R" / "2R") and orientation ("Portrait" / "Landscape") for the active template.
     /// Updates the active template's editable base name, keeping 2R/4R type labels auto-computed.
     pub fn handle_rename_template(&self, new_name: String) {
@@ -672,24 +921,44 @@ impl AdminController {
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
         let window_weak = self.window.clone();
 
         tokio::spawn(async move {
-            let active_tmpl_id = config_lock.read().await.active_template_id.clone();
-            let tmpls_snapshot = {
+            let (active_tmpl_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_tmpl_id) {
+                    let before = tmpl.clone();
                     tmpl.name = clean_name.clone();
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: format!("Rename template '{}'", clean_name),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_tmpl_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_template_editor_to_ui(
@@ -702,6 +971,7 @@ impl AdminController {
             .await;
             Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_tmpl_id).await;
         });
     }
 
@@ -1003,14 +1273,19 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
         let window_weak = self.window.clone();
 
         tokio::spawn(async move {
-            let active_tmpl_id = config_lock.read().await.active_template_id.clone();
+            let (active_tmpl_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
 
-            let tmpls_snapshot = {
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_tmpl_id) {
+                    let before = tmpl.clone();
                     let (cw, ch, is_strip, slots) =
                         TemplateConfig::preset_slots(&paper_size, &orientation);
                     tmpl.paper_size = paper_size.clone();
@@ -1019,16 +1294,31 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                     tmpl.canvas_height = ch;
                     tmpl.is_strip_2x6 = is_strip;
                     tmpl.slots = slots;
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: format!("Switch to {} {}", paper_size, orientation),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_tmpl_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_template_editor_to_ui(
@@ -1041,6 +1331,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
             .await;
             Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_tmpl_id).await;
         });
     }
 
@@ -1147,6 +1438,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
         let window_weak = self.window.clone();
 
         tokio::spawn(async move {
@@ -1174,6 +1466,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
             }
             Self::push_template_editor_to_ui(&window_weak, &config_lock, &templates_lock, 0, None)
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &template_id).await;
         });
     }
 
@@ -1191,6 +1484,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let config_lock = self.config.clone();
         let events_lock = self.events.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
         let window_weak = self.window.clone();
 
         let _ = slint::invoke_from_event_loop({
@@ -1237,6 +1531,9 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                     None
                 }
             };
+            if removed {
+                history_lock.lock().await.remove(&template_id);
+            }
             if let Some(evs_to_save) = evs_snapshot {
                 let _ = tokio::task::spawn_blocking(move || {
                     EventConfig::save_all(&evs_to_save, EVENTS_FILE_PATH)
@@ -1266,6 +1563,8 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
             .await;
             Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
                 .await;
+            let active_tmpl = config_lock.read().await.active_template_id.clone();
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_tmpl).await;
         });
     }
 
@@ -1344,7 +1643,9 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
         tokio::spawn(async move {
+            let active_id = config_lock.read().await.active_template_id.clone();
             Self::push_template_editor_to_ui(
                 &window_weak,
                 &config_lock,
@@ -1353,6 +1654,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                 None,
             )
             .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -1372,6 +1674,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
         let events_lock = self.events.clone();
+        let history_lock = self.template_history.clone();
 
         let _ = slint::invoke_from_event_loop({
             let win = window_weak.clone();
@@ -1457,14 +1760,20 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                 }
             };
 
-            let active_id = {
+            let (active_id, active_event_id, tmpls_path, evs_path) = {
                 let cfg = config_lock.read().await;
-                cfg.active_template_id.clone()
+                (
+                    cfg.active_template_id.clone(),
+                    cfg.active_event_id.clone(),
+                    Self::templates_file_for(&cfg),
+                    Self::events_file_for(&cfg),
+                )
             };
             let mut import_status = "Template imported! Adjust Box 1 & tap Sync All.".to_string();
-            let tmpls_snapshot = {
+            let (before_tmpl_opt, after_tmpl_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    let before = tmpl.clone();
                     tmpl.overlay_png = dest_rel.clone();
                     if let Some((orient, cw, ch, transparent_slots, opaque_slots)) = detection {
                         let prev_orient = tmpl.effective_orientation().to_string();
@@ -1487,44 +1796,65 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                             tmpl.slots = preset;
                         }
                     }
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
+                } else {
+                    (None, None, None)
                 }
-                tmpls.clone()
             };
-            let _ = tokio::task::spawn_blocking(move || {
-                TemplateConfig::save_to_file(&tmpls_snapshot, "assets/templates/templates.json")
-            })
-            .await;
+            if let Some(tmpls_to_save) = tmpls_snapshot {
+                let path = tmpls_path;
+                let _ = tokio::task::spawn_blocking(move || {
+                    TemplateConfig::save_to_file(&tmpls_to_save, path)
+                })
+                .await;
+            }
 
             // Sync event orientation if PNG changed it
-            let (ev_id, tmpl_orient, tmpl_paper) = {
-                let cfg = config_lock.read().await;
-                let tmpls = templates_lock.read().await;
-                let t = tmpls.iter().find(|t| t.id == active_id);
-                (
-                    cfg.active_event_id.clone(),
-                    t.map(|x| x.effective_orientation().to_string()).unwrap_or_default(),
-                    t.map(|x| x.effective_paper_size().to_string()).unwrap_or_default(),
-                )
-            };
-            let evs_snapshot = {
+            let (tmpl_orient, tmpl_paper) = after_tmpl_opt
+                .as_ref()
+                .map(|x| {
+                    (
+                        x.effective_orientation().to_string(),
+                        x.effective_paper_size().to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            let (before_ev_po, after_ev_po, evs_snapshot) = {
                 let mut evs = events_lock.write().await;
-                if let Some(ev) = evs.iter_mut().find(|e| e.id == ev_id) {
+                if let Some(ev) = evs.iter_mut().find(|e| e.id == active_event_id) {
+                    let before_po = (ev.paper_size.clone(), ev.orientation.clone());
                     if !tmpl_orient.is_empty() {
                         ev.orientation = tmpl_orient;
                     }
                     if !tmpl_paper.is_empty() {
                         ev.paper_size = tmpl_paper;
                     }
-                    Some(evs.clone())
+                    let after_po = (ev.paper_size.clone(), ev.orientation.clone());
+                    (Some(before_po), Some(after_po), Some(evs.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
             if let Some(evs_to_save) = evs_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    EventConfig::save_all(&evs_to_save, EVENTS_FILE_PATH)
-                })
-                .await;
+                let path = evs_path;
+                let _ = tokio::task::spawn_blocking(move || EventConfig::save_all(&evs_to_save, path))
+                    .await;
+            }
+
+            if let (Some(before_tmpl), Some(after_tmpl)) = (before_tmpl_opt, after_tmpl_opt) {
+                let snap = TemplateSnapshot {
+                    template: before_tmpl,
+                    event_paper_orient: before_ev_po,
+                    selected_box: 0,
+                    action_label: "Import template overlay".to_string(),
+                };
+                history_lock.lock().await.record_if_changed(
+                    &active_id,
+                    snap,
+                    &after_tmpl,
+                    after_ev_po.as_ref(),
+                );
             }
 
             Self::push_template_editor_to_ui(
@@ -1537,6 +1867,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
             .await;
             Self::sync_event_templates_ui(&window_weak, &config_lock, &events_lock, &templates_lock)
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -1544,28 +1875,48 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
 
         tokio::spawn(async move {
-            let active_id = config_lock.read().await.active_template_id.clone();
+            let (active_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
             let b_idx = box_index.max(0) as usize;
             let p_num = photo_number.clamp(1, 3) as usize;
 
-            let tmpls_snapshot = {
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    let before = tmpl.clone();
                     if let Some(slot) = tmpl.slots.get_mut(b_idx) {
                         slot.photo_number = p_num;
                     }
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: b_idx,
+                    action_label: format!("Box {} -> Photo #{}", b_idx + 1, p_num),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_slots_only_to_ui(
@@ -1576,6 +1927,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                 Some(format!("Box {} assigned to Photo #{}", b_idx + 1, p_num)),
             )
             .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -1893,14 +2245,19 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
 
         tokio::spawn(async move {
-            let active_id = config_lock.read().await.active_template_id.clone();
+            let (active_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
             let b_idx = box_index.max(0) as usize;
 
-            let tmpls_snapshot = {
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    let before = tmpl.clone();
                     let cw = tmpl.canvas_width as i32;
                     let ch = tmpl.canvas_height as i32;
                     if let Some(slot) = tmpl.slots.get_mut(b_idx) {
@@ -1913,20 +2270,36 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                         slot.width = new_w;
                         slot.height = new_h;
                     }
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: b_idx,
+                    action_label: format!("Adjust Box {}", b_idx + 1),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_slots_only_to_ui(&window_weak, &config_lock, &templates_lock, b_idx, None)
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -2278,15 +2651,20 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
 
         tokio::spawn(async move {
-            let active_id = config_lock.read().await.active_template_id.clone();
+            let (active_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
             let mut msg = "Synced all boxes to match Box 1!".to_string();
 
-            let tmpls_snapshot = {
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
                     if !tmpl.slots.is_empty() {
+                        let before = tmpl.clone();
                         let cw = tmpl.canvas_width;
                         let ch = tmpl.canvas_height;
                         let b0 = tmpl.slots[0].clone();
@@ -2343,23 +2721,39 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                                 msg = "Synced all 6 boxes & mirrored right strip!".to_string();
                             }
                         }
-                        Some(tmpls.clone())
+                        let after = tmpl.clone();
+                        (Some(before), Some(after), Some(tmpls.clone()))
                     } else {
-                        None
+                        (None, None, None)
                     }
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: "Sync All boxes".to_string(),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_slots_only_to_ui(&window_weak, &config_lock, &templates_lock, 0, Some(msg))
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -2368,17 +2762,24 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
 
         tokio::spawn(async move {
-            let active_id = config_lock.read().await.active_template_id.clone();
+            let (active_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
             let mut msg = "Duplicated set (2x6 boxes)".to_string();
+            let mut label = "2x Set (6 boxes)";
 
-            let tmpls_snapshot = {
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    let before = tmpl.clone();
                     if tmpl.slots.len() > 3 {
                         tmpl.slots.truncate(3);
                         msg = "Removed duplicate set (back to 3 boxes)".to_string();
+                        label = "1x Set (3 boxes)";
                     } else {
                         let cw = tmpl.canvas_width;
                         let ch = tmpl.canvas_height;
@@ -2395,20 +2796,36 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                             tmpl.slots.push(clone);
                         }
                     }
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: label.to_string(),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_slots_only_to_ui(&window_weak, &config_lock, &templates_lock, 0, Some(msg))
                 .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -2454,12 +2871,17 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let window_weak = self.window.clone();
         let config_lock = self.config.clone();
         let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
 
         tokio::spawn(async move {
-            let active_id = config_lock.read().await.active_template_id.clone();
-            let tmpls_snapshot = {
+            let (active_id, tmpls_path) = {
+                let cfg = config_lock.read().await;
+                (cfg.active_template_id.clone(), Self::templates_file_for(&cfg))
+            };
+            let (before_opt, after_opt, tmpls_snapshot) = {
                 let mut tmpls = templates_lock.write().await;
                 if let Some(tmpl) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                    let before = tmpl.clone();
                     let paper = tmpl.effective_paper_size().to_string();
                     let orient = tmpl.effective_orientation().to_string();
                     let (cw, ch, is_strip, slots) = TemplateConfig::preset_slots(&paper, &orient);
@@ -2467,16 +2889,31 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                     tmpl.canvas_height = ch;
                     tmpl.is_strip_2x6 = is_strip;
                     tmpl.slots = slots;
-                    Some(tmpls.clone())
+                    let after = tmpl.clone();
+                    (Some(before), Some(after), Some(tmpls.clone()))
                 } else {
-                    None
+                    (None, None, None)
                 }
             };
-            if let Some(tmpls_to_save) = tmpls_snapshot {
-                let _ = tokio::task::spawn_blocking(move || {
-                    TemplateConfig::save_to_file(&tmpls_to_save, "assets/templates/templates.json")
-                })
-                .await;
+            if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                (before_opt, after_opt, tmpls_snapshot)
+            {
+                let snap = TemplateSnapshot {
+                    template: before,
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: "Reset preset grid".to_string(),
+                };
+                if history_lock
+                    .lock()
+                    .await
+                    .record_if_changed(&active_id, snap, &after, None)
+                {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                    })
+                    .await;
+                }
             }
 
             Self::push_template_editor_to_ui(
@@ -2487,6 +2924,7 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
                 Some("Reset boxes to preset grid".to_string()),
             )
             .await;
+            Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
         });
     }
 
@@ -2900,6 +3338,179 @@ mod tests {
         }
         assert!(!ac.is_saving_settings.load(Ordering::SeqCst));
         assert!(!ac.config.read().await.hardware_mode);
+
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[test]
+    fn test_template_history_store_undo_redo_and_cap() {
+        let mut store = TemplateHistoryStore::default();
+        let base = TemplateConfig::default_templates()[0].clone();
+        let id = base.id.clone();
+
+        // Identical state does not record
+        let no_op_snap = TemplateSnapshot {
+            template: base.clone(),
+            event_paper_orient: None,
+            selected_box: 0,
+            action_label: "Noop".into(),
+        };
+        assert!(!store.record_if_changed(&id, no_op_snap, &base, None));
+        assert_eq!(store.counts(&id), (0, 0));
+
+        // Record 35 edits -> capped at 30
+        let mut current = base.clone();
+        for step in 1..=35 {
+            let before = current.clone();
+            current.slots[0].x += 10;
+            let snap = TemplateSnapshot {
+                template: before,
+                event_paper_orient: None,
+                selected_box: 0,
+                action_label: format!("Move {}", step),
+            };
+            assert!(store.record_if_changed(&id, snap, &current, None));
+        }
+        assert_eq!(store.counts(&id), (30, 0));
+
+        // Undo moves current to redo
+        let undone = store
+            .undo(
+                &id,
+                TemplateSnapshot {
+                    template: current.clone(),
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(undone.template.slots[0].x, base.slots[0].x + 340);
+        assert_eq!(store.counts(&id), (29, 1));
+
+        // Redo restores step 35
+        let redone = store
+            .redo(
+                &id,
+                TemplateSnapshot {
+                    template: undone.template.clone(),
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: String::new(),
+                },
+            )
+            .unwrap();
+        assert_eq!(redone.template.slots[0].x, base.slots[0].x + 350);
+        assert_eq!(store.counts(&id), (30, 0));
+
+        // New edit after an undo clears redo branch
+        let undone_again = store
+            .undo(
+                &id,
+                TemplateSnapshot {
+                    template: redone.template.clone(),
+                    event_paper_orient: None,
+                    selected_box: 0,
+                    action_label: String::new(),
+                },
+            )
+            .unwrap();
+        let mut branched = undone_again.template.clone();
+        branched.name = "Branched Name".into();
+        assert!(store.record_if_changed(
+            &id,
+            TemplateSnapshot {
+                template: undone_again.template,
+                event_paper_orient: None,
+                selected_box: 0,
+                action_label: "Rename".into(),
+            },
+            &branched,
+            None,
+        ));
+        assert_eq!(store.counts(&id), (30, 0));
+    }
+
+    #[tokio::test]
+    async fn test_template_undo_redo_end_to_end_across_handlers() {
+        let (ac, test_dir) =
+            make_test_admin(Box::new(MockCamera::new()), Box::new(MockPrinter::new()));
+        let tmpl_a = {
+            let tmpls = ac.templates.read().await;
+            tmpls[0].clone()
+        };
+        let tmpl_b = {
+            let tmpls = ac.templates.read().await;
+            tmpls[1].clone()
+        };
+        let orig_x = tmpl_a.slots[0].x;
+        let orig_name = tmpl_a.name.clone();
+
+        // 1. No-op update on box 0 -> must NOT add undo step
+        ac.handle_update_box_rect(
+            0,
+            tmpl_a.slots[0].x as i32,
+            tmpl_a.slots[0].y as i32,
+            tmpl_a.slots[0].width as i32,
+            tmpl_a.slots[0].height as i32,
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_a.id), (0, 0));
+
+        // 2. Rename template A -> undo count = 1
+        ac.handle_rename_template("Wedding Gold".into());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        // 3. Move box 0 -> undo count = 2
+        ac.handle_update_box_rect(0, (orig_x + 40) as i32, 120, 420, 420);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        // 4. Switch to 2R Portrait -> undo count = 3
+        ac.handle_set_paper_and_orientation("2R".into(), "Portrait".into());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_a.id), (3, 0));
+        // Template B still has isolated empty history
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_b.id), (0, 0));
+
+        // Undo 2R switch -> back to 4R moved state
+        ac.handle_undo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_a.id), (2, 1));
+        {
+            let tmpls = ac.templates.read().await;
+            let cur = tmpls.iter().find(|t| t.id == tmpl_a.id).unwrap();
+            assert_eq!(cur.effective_paper_size(), "4R");
+            assert_eq!(cur.slots[0].x, orig_x + 40);
+            assert_eq!(cur.name, "Wedding Gold");
+        }
+
+        // Undo box move + rename -> back to original name and position
+        ac.handle_undo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        ac.handle_undo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_a.id), (0, 3));
+        {
+            let tmpls = ac.templates.read().await;
+            let cur = tmpls.iter().find(|t| t.id == tmpl_a.id).unwrap();
+            assert_eq!(cur.name, orig_name);
+            assert_eq!(cur.slots[0].x, orig_x);
+        }
+
+        // Redo 3 steps -> restores 2R Portrait + Wedding Gold + test_dir/templates.json
+        ac.handle_redo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        ac.handle_redo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        ac.handle_redo_template();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ac.template_history.lock().await.counts(&tmpl_a.id), (3, 0));
+        {
+            let tmpls = ac.templates.read().await;
+            let cur = tmpls.iter().find(|t| t.id == tmpl_a.id).unwrap();
+            assert_eq!(cur.effective_paper_size(), "2R");
+            assert_eq!(cur.name, "Wedding Gold");
+        }
+        assert!(test_dir.join("templates.json").exists());
 
         let _ = std::fs::remove_dir_all(&test_dir);
     }
