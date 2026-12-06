@@ -123,6 +123,8 @@ pub struct BoothController {
     config_save_lock: Arc<TokioMutex<()>>,
     needs_template_save: Arc<AtomicBool>,
     idle_last_activity_secs: Arc<AtomicU64>,
+    capture_moment_active: Arc<AtomicBool>,
+    live_moment_frames: Arc<TokioMutex<Vec<image::RgbImage>>>,
     #[cfg(test)]
     select_seq_gates: Arc<std::sync::Mutex<std::collections::HashMap<u64, Arc<SeqGate>>>>,
     #[allow(dead_code)]
@@ -168,6 +170,8 @@ impl BoothController {
             config_save_lock: Arc::new(TokioMutex::new(())),
             needs_template_save: Arc::new(AtomicBool::new(false)),
             idle_last_activity_secs: Arc::new(AtomicU64::new(current_unix_secs())),
+            capture_moment_active: Arc::new(AtomicBool::new(false)),
+            live_moment_frames: Arc::new(TokioMutex::new(Vec::with_capacity(16))),
             #[cfg(test)]
             select_seq_gates: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             finish_exec_count: Arc::new(AtomicUsize::new(0)),
@@ -232,6 +236,8 @@ impl BoothController {
         let window_weak = self.window.clone();
         let camera_provider = self.camera_provider.clone();
         let is_reviewing = self.is_reviewing.clone();
+        let capture_moment_active = self.capture_moment_active.clone();
+        let live_moment_frames = self.live_moment_frames.clone();
 
         tokio::spawn(async move {
             info!("Live View background loop started");
@@ -265,23 +271,46 @@ impl BoothController {
                 if should_stream {
                     was_streaming = true;
                     let cam_lock = camera_provider.clone();
+                    let record_moment =
+                        !unmirror_monitor && capture_moment_active.load(Ordering::Relaxed);
                     let frame_res = tokio::task::spawn_blocking(move || {
                         let cam = cam_lock.blocking_read();
-                        cam.fetch_live_view_frame()
+                        cam.fetch_live_view_frame().map(|(raw_bytes, width, height)| {
+                            let need_unmirrored = unmirror_monitor || record_moment;
+                            let unmirrored_img = if need_unmirrored {
+                                image::RgbImage::from_raw(width, height, raw_bytes.clone())
+                                    .map(|img| image::imageops::flip_horizontal(&img))
+                            } else {
+                                None
+                            };
+                            let display_bytes = if unmirror_monitor {
+                                unmirrored_img
+                                    .as_ref()
+                                    .map(|i| i.as_raw().clone())
+                                    .unwrap_or(raw_bytes)
+                            } else {
+                                raw_bytes
+                            };
+                            let moment_frame = if record_moment { unmirrored_img } else { None };
+                            (display_bytes, moment_frame, width, height)
+                        })
                     })
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("Live view task panicked: {}", e)));
 
                     match frame_res {
-                        Ok((raw_bytes, width, height)) => {
-                            let display_bytes = if unmirror_monitor {
-                                // Admin Live Camera Monitor shows true un-mirrored orientation so print text is readable
-                                image::RgbImage::from_raw(width, height, raw_bytes.clone())
-                                    .map(|img| image::imageops::flip_horizontal(&img).into_raw())
-                                    .unwrap_or(raw_bytes)
-                            } else {
-                                raw_bytes
-                            };
+                        Ok((display_bytes, moment_frame_opt, width, height)) => {
+                            if let Some(m_frame) = moment_frame_opt {
+                                if capture_moment_active.load(Ordering::Relaxed)
+                                    && !is_reviewing.load(Ordering::Relaxed)
+                                {
+                                    let mut ring = live_moment_frames.lock().await;
+                                    if ring.len() >= 16 {
+                                        ring.remove(0);
+                                    }
+                                    ring.push(m_frame);
+                                }
+                            }
                             let window_weak = window_weak.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(w) = window_weak.upgrade() {
@@ -460,6 +489,8 @@ impl BoothController {
         let cancel_flag = self.cancel_session_flag.clone();
         let needs_template_save = self.needs_template_save.clone();
         let is_reviewing = self.is_reviewing.clone();
+        let capture_moment_active = self.capture_moment_active.clone();
+        let live_moment_frames = self.live_moment_frames.clone();
         let web_service = self.web_service.clone();
         let pending_tmpl = self
             .pending_template_id
@@ -503,7 +534,7 @@ impl BoothController {
             info!("Starting new Photobooth Session: {}", session_id);
 
             // Fetch active event, template, and settings (honoring any just-picked guest template)
-            let (template, countdown_seconds, active_event) = {
+            let (template, countdown_seconds, active_event, high_dpi_600) = {
                 if let Some(ref chosen_id) = pending_tmpl {
                     let mut cfg = config_lock.write().await;
                     if cfg.active_template_id != *chosen_id {
@@ -536,8 +567,9 @@ impl BoothController {
                             .next()
                             .expect("default templates should not be empty")
                     });
-                (tmpl, cfg.countdown_seconds, ev)
+                (tmpl, cfg.countdown_seconds, ev, cfg.print_high_quality)
             };
+            let dpi_scale: u32 = if high_dpi_600 { 2 } else { 1 };
 
             let ev_for_dirs = active_event.clone();
             let _ = tokio::task::spawn_blocking(move || ev_for_dirs.ensure_dirs()).await;
@@ -594,7 +626,9 @@ impl BoothController {
                     session_aborted = true;
                     break;
                 }
+                live_moment_frames.lock().await.clear();
                 is_reviewing.store(false, Ordering::SeqCst);
+                capture_moment_active.store(true, Ordering::SeqCst);
                 let current_aspect = slot_aspect(shot_idx);
                 let _ = slint::invoke_from_event_loop({
                     let window_weak = window_weak.clone();
@@ -636,8 +670,13 @@ impl BoothController {
                     break;
                 }
 
-                // Pause background LiveView polling while camera switches from EVF mirror to DSLR shutter!
+                // Pause background LiveView polling & drain pre-snap moment ring buffer before shutter
+                capture_moment_active.store(false, Ordering::SeqCst);
                 is_reviewing.store(true, Ordering::SeqCst);
+                let pose_live_frames = {
+                    let mut ring = live_moment_frames.lock().await;
+                    std::mem::take(&mut *ring)
+                };
 
                 // Signal guest to hold pose while camera focuses and snaps
                 let _ = slint::invoke_from_event_loop({
@@ -713,8 +752,22 @@ impl BoothController {
                             .iter()
                             .enumerate()
                             .filter(|(_, s)| s.effective_photo_index() == target_photo_idx)
-                            .map(|(slot_pos, s)| (slot_pos, s.width, s.height))
+                            .map(|(slot_pos, s)| (slot_pos, s.width * dpi_scale, s.height * dpi_scale))
                             .collect();
+
+                        // Spawn non-blocking per-pose Moment GIF generation right around this snap
+                        let gif_dslr_path = path.clone();
+                        let gif_out_path = composites_dir
+                            .join(format!("session_{}_pose_{}.gif", session_id, shot_idx));
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(e) = CompositorService::generate_pose_moment_gif(
+                                &pose_live_frames,
+                                &gif_dslr_path,
+                                &gif_out_path,
+                            ) {
+                                warn!("Pose #{} Moment GIF skipped: {:?}", shot_idx, e);
+                            }
+                        });
 
                         // Decode once in blocking pool: produce mirrored freeze preview + queue slot prep
                         let path_for_preview = path.clone();
@@ -809,6 +862,7 @@ impl BoothController {
                 tokio::time::sleep(Duration::from_millis(1800)).await;
             }
 
+            capture_moment_active.store(false, Ordering::SeqCst);
             is_reviewing.store(false, Ordering::SeqCst);
 
             // Rest DSLR mirror / Live View while processing & printing (must run in spawn_blocking for reqwest::blocking)
@@ -846,12 +900,17 @@ impl BoothController {
             }
 
             // Switch to Processing State
+            let status_render = if high_dpi_600 {
+                "Rendering 600 DPI ultra-sharp composite..."
+            } else {
+                "Rendering 300 DPI high-res composite..."
+            };
             let _ = slint::invoke_from_event_loop({
                 let window_weak = window_weak.clone();
                 move || {
                     if let Some(w) = window_weak.upgrade() {
                         w.set_current_state(AppState::Processing);
-                        w.set_status_message("Rendering 300 DPI high-res composite...".into());
+                        w.set_status_message(status_render.into());
                     }
                 }
             });
@@ -874,11 +933,12 @@ impl BoothController {
             let template_clone = template.clone();
             let composites_dir_clone = composites_dir.clone();
             let compose_res = tokio::task::spawn_blocking(move || {
-                CompositorService::compose_prepared_to_dir(
+                CompositorService::compose_prepared_to_dir_with_dpi(
                     &prepared_slots,
                     &template_clone,
                     &session_id_clone,
                     &composites_dir_clone,
+                    high_dpi_600,
                 )
             })
             .await;
@@ -923,17 +983,6 @@ impl BoothController {
                     })
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!("QR/DB task panicked: {}", e)));
-
-                    // Generate standalone Ping-Pong animated GIF in background (non-blocking for ResultView)
-                    let gif_poses: Vec<PathBuf> = (1..=total_shots)
-                        .map(|idx| raw_dir.join(format!("session_{}_pose_{}.jpg", session_id, idx)))
-                        .collect();
-                    let gif_dest = composite_path.with_extension("gif");
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(e) = CompositorService::generate_standalone_gif(&gif_poses, &gif_dest) {
-                            warn!("Standalone GIF generation skipped: {:?}", e);
-                        }
-                    });
 
                     // Update Active Session state
                     {

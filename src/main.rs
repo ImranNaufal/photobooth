@@ -82,9 +82,10 @@ fn main() -> anyhow::Result<()> {
         std::thread::spawn(move || {
             DnpRx1hsPrinter::purge_stale_jobs(&p_primary, &p_strip);
         });
-        Box::new(DnpRx1hsPrinter::new(
+        Box::new(DnpRx1hsPrinter::with_quality(
             config.printer_name.clone(),
             config.printer_strip_preset_name.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(config.print_high_quality)),
         ))
     } else {
         info!("Mock Mode Active: Initializing Mock Disk Spool Printer Provider");
@@ -109,6 +110,7 @@ fn main() -> anyhow::Result<()> {
     window.set_printer_name(config.printer_name.clone().into());
     window.set_countdown_seconds_setting(config.countdown_seconds as i32);
     window.set_allow_guest_layout_choice(config.allow_guest_layout_choice);
+    window.set_print_high_quality(config.print_high_quality);
     window.set_auto_print_enabled(false);
     window.set_auto_return_seconds(0);
     window.set_app_version(format!("v{}", models::APP_VERSION).into());
@@ -210,7 +212,7 @@ fn main() -> anyhow::Result<()> {
 
     {
         let ac = admin_controller.clone();
-        window.on_save_settings(move |is_hw, tmpl_id, prn_name, countdown_sec, allow_guest, auto_print| {
+        window.on_save_settings(move |is_hw, tmpl_id, prn_name, countdown_sec, allow_guest, auto_print, print_hq| {
             ac.handle_save_settings(
                 is_hw,
                 tmpl_id.to_string(),
@@ -218,6 +220,7 @@ fn main() -> anyhow::Result<()> {
                 countdown_sec,
                 allow_guest,
                 auto_print,
+                print_hq,
             );
         });
     }

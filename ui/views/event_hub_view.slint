@@ -29,6 +29,10 @@ export component EventHubView {
     in property <string> hw_printer_text: "";
     in property <bool> is_printing_busy: false;
     in property <bool> is_launching_booth: false;
+    in property <bool> has_backdrop: false;
+    in property <string> backdrop_filename: "";
+    in property <int> backdrop_idle_seconds: 300;
+    in property <bool> is_uploading_backdrop: false;
 
     // Event History properties
     in property <[EventHistoryItem]> event_history_items: [];
@@ -60,6 +64,9 @@ export component EventHubView {
     callback open_event_folder(string);
     callback open_file_in_viewer(string);
     callback reprint_history_item(string, bool, int);
+    callback upload_event_backdrop();
+    callback clear_event_backdrop();
+    callback set_backdrop_timeout(int);
 
     Rectangle {
         width: 100%;
@@ -673,6 +680,98 @@ export component EventHubView {
                                     border_col: Theme.border;
                                     text_col: Theme.text_secondary;
                                     clicked => { root.open_event_folder(root.selected_event_id); }
+                                }
+                            }
+
+                            // Per-Event Idle Backdrop & Timeout Strip
+                            Rectangle {
+                                border-radius: Theme.radius_sm;
+                                background: #0f172a;
+                                border-width: 1px;
+                                border-color: root.has_backdrop ? rgba(56, 189, 248, 0.55) : Theme.border;
+
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "Backdrop: " + (root.has_backdrop ? root.backdrop_filename : "None");
+                                            color: root.has_backdrop ? #38bdf8 : Theme.text_secondary;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            KioskChipButton {
+                                                width: 82px;
+                                                height: 28px;
+                                                radius: Theme.radius_pill;
+                                                text: "Upload";
+                                                busy_text: "...";
+                                                font_size: 11px;
+                                                font-weight: 800;
+                                                enabled: root.selected_event_id != "" && !root.is_uploading_backdrop;
+                                                busy: root.is_uploading_backdrop;
+                                                bg: #0284c7;
+                                                hover_bg: #0369a1;
+                                                pressed_bg: #075985;
+                                                border_col: #38bdf8;
+                                                text_col: #ffffff;
+                                                clicked => { root.upload_event_backdrop(); }
+                                            }
+                                            if root.has_backdrop : KioskChipButton {
+                                                width: 56px;
+                                                height: 28px;
+                                                radius: Theme.radius_pill;
+                                                text: "Clear";
+                                                font_size: 11px;
+                                                font_weight: 800;
+                                                bg: rgba(239, 68, 68, 0.18);
+                                                hover_bg: rgba(239, 68, 68, 0.32);
+                                                pressed_bg: rgba(239, 68, 68, 0.48);
+                                                border_col: Theme.error;
+                                                text_col: #fca5a5;
+                                                clicked => { root.clear_event_backdrop(); }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        Text {
+                                            text: "Auto-Idle:";
+                                            color: Theme.text_muted;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        for opt in [
+                                            { lbl: "2m", secs: 120 },
+                                            { lbl: "5m", secs: 300 },
+                                            { lbl: "10m", secs: 600 },
+                                            { lbl: "Off", secs: 0 },
+                                        ] : KioskChipButton {
+                                            width: 44px;
+                                            height: 26px;
+                                            radius: Theme.radius_sm;
+                                            text: opt.lbl;
+                                            font_size: 11px;
+                                            font-weight: 800;
+                                            enabled: root.selected_event_id != "";
+                                            bg: root.backdrop_idle_seconds == opt.secs ? Theme.primary : #1e293b;
+                                            hover_bg: root.backdrop_idle_seconds == opt.secs ? #4f46e5 : #334155;
+                                            pressed_bg: root.backdrop_idle_seconds == opt.secs ? #4338ca : #0f172a;
+                                            border_col: root.backdrop_idle_seconds == opt.secs ? Theme.primary : Theme.border;
+                                            text_col: #ffffff;
+                                            clicked => { root.set_backdrop_timeout(opt.secs); }
+                                        }
+                                    }
                                 }
                             }
 

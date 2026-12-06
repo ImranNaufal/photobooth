@@ -219,6 +219,7 @@ impl AdminController {
         countdown_sec: i32,
         allow_guest_layout_choice: bool,
         _auto_print: bool,
+        print_high_quality: bool,
     ) {
         if self
             .is_saving_settings
@@ -261,6 +262,7 @@ impl AdminController {
                 cfg.printer_name = printer_name.clone();
                 cfg.countdown_seconds = countdown_sec.clamp(1, 10) as u8;
                 cfg.allow_guest_layout_choice = allow_guest_layout_choice;
+                cfg.print_high_quality = print_high_quality;
                 cfg.auto_print = false;
                 cfg.result_timeout_seconds = 0;
                 cfg.clone()
@@ -317,13 +319,14 @@ impl AdminController {
             // Hot-swap printer provider AND drop previous provider in spawn_blocking
             let prn_lock = printer_provider.clone();
             let prn_name_clone = printer_name.clone();
+            let hq_flag = Arc::new(AtomicBool::new(print_high_quality));
             if let Err(e) = tokio::task::spawn_blocking(move || {
                 let new_prn: Box<dyn PrinterProvider> = if is_hardware_mode {
                     info!(
-                        "Hot-swapping PrinterProvider to DnpRx1hsPrinter ({})",
-                        prn_name_clone
+                        "Hot-swapping PrinterProvider to DnpRx1hsPrinter ({}, hq={})",
+                        prn_name_clone, print_high_quality
                     );
-                    Box::new(DnpRx1hsPrinter::new(prn_name_clone, strip_preset))
+                    Box::new(DnpRx1hsPrinter::with_quality(prn_name_clone, strip_preset, hq_flag))
                 } else {
                     info!("Hot-swapping PrinterProvider to MockPrinter");
                     Box::new(MockPrinter::new())
@@ -346,6 +349,7 @@ impl AdminController {
                     w.set_active_template_id(template_id.into());
                     w.set_countdown_seconds_setting(countdown_sec);
                     w.set_allow_guest_layout_choice(allow_guest_layout_choice);
+                    w.set_print_high_quality(print_high_quality);
                     w.set_auto_print_enabled(false);
                     w.set_admin_show_template_editor(false);
                     w.set_current_state(AppState::EventHub);
@@ -3251,10 +3255,10 @@ mod tests {
             let mut cfg = ac.config.write().await;
             cfg.config_path = Some(test_dir.join("missing_dir").join("config.json"));
         }
-        ac.handle_save_settings(false, "default-4r-3pose".into(), "DS-RX1".into(), 5, true, false);
+        ac.handle_save_settings(false, "default-4r-3pose".into(), "DS-RX1".into(), 5, true, false, true);
         assert!(ac.is_saving_settings.load(Ordering::SeqCst));
         // Duplicate call while saving is ignored
-        ac.handle_save_settings(false, "default-4r-3pose".into(), "DS-RX1".into(), 5, true, false);
+        ac.handle_save_settings(false, "default-4r-3pose".into(), "DS-RX1".into(), 5, true, false, true);
 
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(
@@ -3300,6 +3304,7 @@ mod tests {
             3,
             true,
             false,
+            true,
         );
         assert!(ac.is_saving_settings.load(Ordering::SeqCst));
 
@@ -3329,6 +3334,7 @@ mod tests {
             3,
             true,
             false,
+            true,
         );
         for _ in 0..200 {
             if !ac.is_saving_settings.load(Ordering::SeqCst) {

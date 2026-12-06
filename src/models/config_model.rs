@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub alert_webhook_url: String,
     #[serde(default = "default_true")]
     pub allow_guest_layout_choice: bool,
+    #[serde(default = "default_true")]
+    pub print_high_quality: bool,
     #[serde(default)]
     pub active_event_id: String,
     #[serde(skip)]
@@ -62,6 +64,7 @@ impl Default for AppConfig {
             auto_check_update: true,
             alert_webhook_url: String::new(),
             allow_guest_layout_choice: true,
+            print_high_quality: true,
             active_event_id: String::new(),
             config_path: None,
         }

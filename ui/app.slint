@@ -47,6 +47,7 @@ export component AppWindow inherits Window {
     in-out property <bool> admin_unlocked: true;
     in-out property <bool> allow_guest_layout_choice: true;
     in-out property <bool> auto_print_enabled: true;
+    in-out property <bool> print_high_quality: true;
     in-out property <bool> is_printing_busy: false;
     in-out property <bool> is_launching_booth: false;
     in-out property <bool> is_session_transitioning: false;
@@ -135,7 +136,7 @@ export component AppWindow inherits Window {
     callback finish_session();
     callback retake_session();
     callback admin_unlock(string);
-    callback save_settings(bool, string, string, int, bool, bool);
+    callback save_settings(bool, string, string, int, bool, bool, bool);
     callback select_template_live(string);
     callback test_camera();
     callback test_printer();
@@ -215,6 +216,10 @@ export component AppWindow inherits Window {
         history_search_query <=> root.history_search_query;
         history_preview_image: root.history_preview_image;
         history_qr_image: root.history_qr_image;
+        has_backdrop: root.idle_backdrop_has_image;
+        backdrop_filename: root.backdrop_filename;
+        backdrop_idle_seconds: root.backdrop_idle_seconds;
+        is_uploading_backdrop: root.is_uploading_backdrop;
 
         create_event(name, paper, orient) => {
             root.create_event(name, paper, orient);
@@ -272,6 +277,16 @@ export component AppWindow inherits Window {
         reprint_history_item(p, is_strip, copies) => {
             root.is_printing_busy = true;
             root.reprint_history_item(p, is_strip, copies);
+        }
+        upload_event_backdrop => {
+            root.is_uploading_backdrop = true;
+            root.upload_event_backdrop();
+        }
+        clear_event_backdrop => {
+            root.clear_event_backdrop();
+        }
+        set_backdrop_timeout(secs) => {
+            root.set_backdrop_timeout(secs);
         }
     }
 
@@ -364,9 +379,7 @@ export component AppWindow inherits Window {
         active_template_name: root.active_template_name;
         edit_template_name_text <=> root.edit_template_name_text;
         active_template_overlay: root.active_template_overlay;
-        backdrop_filename: root.backdrop_filename;
-        backdrop_idle_seconds: root.backdrop_idle_seconds;
-        is_uploading_backdrop: root.is_uploading_backdrop;
+        print_high_quality: root.print_high_quality;
         template_canvas_width: root.template_canvas_width;
         template_canvas_height: root.template_canvas_height;
         template_preview_image: root.template_preview_image;
@@ -413,6 +426,9 @@ export component AppWindow inherits Window {
         toggle_guest_layout_choice => {
             root.allow_guest_layout_choice = !root.allow_guest_layout_choice;
         }
+        toggle_print_quality => {
+            root.print_high_quality = !root.print_high_quality;
+        }
         set_paper_and_orientation(p, o) => {
             root.set_paper_and_orientation(p, o);
         }
@@ -449,16 +465,6 @@ export component AppWindow inherits Window {
         redo_template => {
             root.redo_template();
         }
-        upload_event_backdrop => {
-            root.is_uploading_backdrop = true;
-            root.upload_event_backdrop();
-        }
-        clear_event_backdrop => {
-            root.clear_event_backdrop();
-        }
-        set_backdrop_timeout(secs) => {
-            root.set_backdrop_timeout(secs);
-        }
         select_event_template(id) => {
             root.select_event_template(id);
         }
@@ -491,7 +497,8 @@ export component AppWindow inherits Window {
                 root.printer_name,
                 root.countdown_seconds_setting,
                 root.allow_guest_layout_choice,
-                root.auto_print_enabled
+                root.auto_print_enabled,
+                root.print_high_quality
             );
         }
         close_admin => {

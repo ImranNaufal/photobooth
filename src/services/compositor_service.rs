@@ -64,12 +64,14 @@ impl CompositorService {
         )
         .to_image();
 
-        Ok(imageops::resize(
+        let resized = imageops::resize(
             &cropped,
             slot_width,
             slot_height,
             imageops::FilterType::Lanczos3,
-        ))
+        );
+        // Mild micro-contrast unsharp mask restores optical crispness after high-ratio downscaling
+        Ok(imageops::unsharpen(&resized, 0.75, 2))
     }
 
     #[allow(dead_code)]
@@ -119,20 +121,41 @@ impl CompositorService {
     }
 
     /// Composes a 300 DPI print layout from pre-cropped/pre-resized slot images into a target directory.
+    #[allow(dead_code)]
     pub fn compose_prepared_to_dir(
         prepared_slots: &[Option<RgbaImage>],
         template: &TemplateConfig,
         session_id: &str,
         out_dir: &Path,
     ) -> anyhow::Result<(PathBuf, Vec<u8>, u32, u32)> {
-        let canvas_w = template.canvas_width;
-        let canvas_h = template.canvas_height;
+        Self::compose_prepared_to_dir_with_dpi(
+            prepared_slots,
+            template,
+            session_id,
+            out_dir,
+            false,
+        )
+    }
+
+    /// Composes a print collage at 300 DPI (1x) or 600 DPI (2x up to 3600x2400) with JPEG Q98.
+    pub fn compose_prepared_to_dir_with_dpi(
+        prepared_slots: &[Option<RgbaImage>],
+        template: &TemplateConfig,
+        session_id: &str,
+        out_dir: &Path,
+        high_dpi_600: bool,
+    ) -> anyhow::Result<(PathBuf, Vec<u8>, u32, u32)> {
+        let scale: u32 = if high_dpi_600 { 2 } else { 1 };
+        let dpi_value: u16 = if high_dpi_600 { 600 } else { 300 };
+        let canvas_w = template.canvas_width * scale;
+        let canvas_h = template.canvas_height * scale;
 
         info!(
-            "Starting composition for session {}: canvas {}x{}, {} slots, is_strip_2x6: {}",
+            "Starting composition for session {}: canvas {}x{} ({} DPI), {} slots, is_strip_2x6: {}",
             session_id,
             canvas_w,
             canvas_h,
+            dpi_value,
             template.slots.len(),
             template.is_strip_2x6
         );
@@ -175,23 +198,40 @@ impl CompositorService {
         // 2. Paste each prepared photo into its corresponding slot
         for (idx, slot) in template.slots.iter().enumerate() {
             if let Some(Some(resized)) = prepared_slots.get(idx) {
-                imageops::overlay(&mut canvas, resized, slot.x as i64, slot.y as i64);
+                let target_w = slot.width * scale;
+                let target_h = slot.height * scale;
+                let slot_img;
+                let slot_ref: &RgbaImage =
+                    if resized.width() != target_w || resized.height() != target_h {
+                        slot_img = imageops::resize(
+                            resized,
+                            target_w,
+                            target_h,
+                            imageops::FilterType::Lanczos3,
+                        );
+                        &slot_img
+                    } else {
+                        resized
+                    };
+                let sx = (slot.x * scale) as i64;
+                let sy = (slot.y * scale) as i64;
+                imageops::overlay(&mut canvas, slot_ref, sx, sy);
                 if template.is_strip_2x6 && template.slots.len() <= 3 {
-                    if canvas_h >= canvas_w && canvas_w >= 1200 {
+                    if canvas_h >= canvas_w && template.canvas_width >= 1200 {
                         let half_w = canvas_w / 2;
                         imageops::overlay(
                             &mut canvas,
-                            resized,
-                            (slot.x + half_w) as i64,
-                            slot.y as i64,
+                            slot_ref,
+                            (slot.x * scale + half_w) as i64,
+                            sy,
                         );
-                    } else if canvas_w > canvas_h && canvas_h >= 1200 {
+                    } else if canvas_w > canvas_h && template.canvas_height >= 1200 {
                         let half_h = canvas_h / 2;
                         imageops::overlay(
                             &mut canvas,
-                            resized,
-                            slot.x as i64,
-                            (slot.y + half_h) as i64,
+                            slot_ref,
+                            sx,
+                            (slot.y * scale + half_h) as i64,
                         );
                     }
                 }
@@ -204,7 +244,7 @@ impl CompositorService {
             info!("Applied transparent overlay PNG {:?}", overlay_path);
         }
 
-        // 5. Convert to RGB8 and save as high-res 300 DPI JPEG
+        // 5. Convert to RGB8 and save as high-res JPEG Q98 with exact DPI header
         fs::create_dir_all(out_dir)?;
 
         let dest_filename = format!("session_{}.jpg", session_id);
@@ -213,38 +253,45 @@ impl CompositorService {
         let rgb_canvas = image::DynamicImage::ImageRgba8(canvas).to_rgb8();
 
         let mut jpeg_bytes = Vec::new();
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_bytes, 95);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_bytes, 98);
         encoder.encode_image(&rgb_canvas)?;
 
-        let final_jpeg = Self::inject_jfif_300dpi(&jpeg_bytes);
+        let final_jpeg = Self::inject_jfif_dpi(&jpeg_bytes, dpi_value);
         fs::write(&dest_path, &final_jpeg)?;
 
         let raw_bytes = rgb_canvas.into_raw();
         info!(
-            "Composite saved successfully with 300 DPI JFIF header to {:?}",
-            dest_path
+            "Composite saved successfully ({} DPI JFIF Q98) to {:?}",
+            dpi_value, dest_path
         );
 
         Ok((dest_path, raw_bytes, canvas_w, canvas_h))
     }
 
-    /// Injects or updates JFIF APP0 marker so dye-sub printer rasterizers read explicit 300 DPI
+    /// Injects or updates JFIF APP0 marker with explicit 300 DPI.
     pub fn inject_jfif_300dpi(data: &[u8]) -> Vec<u8> {
+        Self::inject_jfif_dpi(data, 300)
+    }
+
+    /// Injects or updates JFIF APP0 marker so print rasterizers read exact DPI (300 or 600).
+    pub fn inject_jfif_dpi(data: &[u8], dpi: u16) -> Vec<u8> {
+        let hi = (dpi >> 8) as u8;
+        let lo = (dpi & 0xFF) as u8;
         let mut out = data.to_vec();
         if out.len() > 20 && out[0] == 0xFF && out[1] == 0xD8 && out[2] == 0xFF && out[3] == 0xE0 {
             if &out[6..11] == b"JFIF\0" {
                 out[13] = 1; // Units: 1 = dots per inch (DPI)
-                out[14] = 0x01; // Xdensity high byte (300)
-                out[15] = 0x2C; // Xdensity low byte
-                out[16] = 0x01; // Ydensity high byte (300)
-                out[17] = 0x2C; // Ydensity low byte
+                out[14] = hi;
+                out[15] = lo;
+                out[16] = hi;
+                out[17] = lo;
                 return out;
             }
         }
         if out.len() >= 2 && out[0] == 0xFF && out[1] == 0xD8 {
             let jfif_header: [u8; 18] = [
-                0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x02, 0x01, 0x01, 0x2C,
-                0x01, 0x2C, 0x00, 0x00,
+                0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x02, 0x01, hi, lo,
+                hi, lo, 0x00, 0x00,
             ];
             let mut with_jfif = Vec::with_capacity(out.len() + 18);
             with_jfif.extend_from_slice(&out[0..2]);
@@ -255,7 +302,88 @@ impl CompositorService {
         out
     }
 
-    /// Generates a standalone ping-pong animated GIF (max 640px wide, no template frame overlay)
+    /// Generates an HD 720p boomerang Moment GIF for a single snap from pre-snap Live View movement frames + the crisp DSLR photo.
+    pub fn generate_pose_moment_gif(
+        live_frames: &[image::RgbImage],
+        final_dslr_path: &Path,
+        dest_gif_path: &Path,
+    ) -> anyhow::Result<PathBuf> {
+        if !final_dslr_path.exists() {
+            anyhow::bail!("DSLR photo {:?} does not exist for Moment GIF", final_dslr_path);
+        }
+        let dslr_dyn = image::open(final_dslr_path)?;
+        let dslr_scaled = dslr_dyn
+            .resize(720, 720, imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let (tw, th) = (dslr_scaled.width().max(1), dslr_scaled.height().max(1));
+
+        // Sample up to 8 evenly spaced pre-snap motion frames so motion feels fluid and fast
+        let mut motion_frames: Vec<RgbaImage> = Vec::new();
+        if live_frames.len() >= 2 {
+            let step = (live_frames.len() as f32 / 8.0).max(1.0);
+            let mut cursor = 0.0f32;
+            while (cursor as usize) < live_frames.len() && motion_frames.len() < 8 {
+                let rgb = &live_frames[cursor as usize];
+                let dyn_f = image::DynamicImage::ImageRgb8(rgb.clone());
+                let scaled = dyn_f
+                    .resize_exact(tw, th, imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                motion_frames.push(scaled);
+                cursor += step;
+            }
+        } else {
+            // Subtle center-zoom burst fallback when live stream buffer was unavailable
+            let dslr_rgba = dslr_scaled.clone();
+            let inset_x = (tw / 24).max(2);
+            let inset_y = (th / 24).max(2);
+            if tw > inset_x * 4 && th > inset_y * 4 {
+                let cropped = imageops::crop_imm(
+                    &dslr_rgba,
+                    inset_x,
+                    inset_y,
+                    tw - inset_x * 2,
+                    th - inset_y * 2,
+                )
+                .to_image();
+                let zoomed =
+                    imageops::resize(&cropped, tw, th, imageops::FilterType::Lanczos3);
+                motion_frames.push(zoomed);
+            }
+        }
+
+        if let Some(parent) = dest_gif_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut gif_bytes: Vec<u8> = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut gif_bytes, 2);
+            encoder.set_repeat(Repeat::Infinite)?;
+            let fast_delay = Delay::from_numer_denom_ms(100, 1);
+            let hero_delay = Delay::from_numer_denom_ms(450, 1);
+
+            for frame_img in &motion_frames {
+                encoder.encode_frame(Frame::from_parts(frame_img.clone(), 0, 0, fast_delay))?;
+            }
+            encoder.encode_frame(Frame::from_parts(dslr_scaled, 0, 0, hero_delay))?;
+            for frame_img in motion_frames.iter().rev() {
+                encoder.encode_frame(Frame::from_parts(frame_img.clone(), 0, 0, fast_delay))?;
+            }
+        }
+
+        let tmp_path = dest_gif_path.with_extension("gif.tmp");
+        fs::write(&tmp_path, &gif_bytes)?;
+        fs::rename(&tmp_path, dest_gif_path)?;
+        info!(
+            "Generated Moment GIF ({} bytes, {} motion frames + DSLR peak) at {:?}",
+            gif_bytes.len(),
+            motion_frames.len(),
+            dest_gif_path
+        );
+        Ok(dest_gif_path.to_path_buf())
+    }
+
+    /// Generates a standalone ping-pong animated GIF (max 720px wide, no template frame overlay)
     /// from the captured raw pose photos and saves it atomically to `dest_gif_path`.
     pub fn generate_standalone_gif(
         pose_paths: &[PathBuf],
@@ -271,12 +399,12 @@ impl CompositorService {
             let dyn_img = image::open(p)?;
             let resized = match target_dims {
                 None => {
-                    let r = dyn_img.resize(640, 640, imageops::FilterType::Triangle).to_rgba8();
+                    let r = dyn_img.resize(720, 720, imageops::FilterType::Lanczos3).to_rgba8();
                     target_dims = Some((r.width(), r.height()));
                     r
                 }
                 Some((tw, th)) => dyn_img
-                    .resize_exact(tw, th, imageops::FilterType::Triangle)
+                    .resize_exact(tw, th, imageops::FilterType::Lanczos3)
                     .to_rgba8(),
             };
             decoded_frames.push(resized);
@@ -300,7 +428,7 @@ impl CompositorService {
 
         let mut gif_bytes: Vec<u8> = Vec::new();
         {
-            let mut encoder = GifEncoder::new_with_speed(&mut gif_bytes, 10);
+            let mut encoder = GifEncoder::new_with_speed(&mut gif_bytes, 2);
             encoder.set_repeat(Repeat::Infinite)?;
             let delay = Delay::from_numer_denom_ms(450, 1);
             for &idx in &order {
@@ -348,6 +476,60 @@ mod tests {
         let bytes = fs::read(&gif_out).unwrap();
         assert!(bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"));
         assert!(bytes.len() > 200);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_generate_pose_moment_gif_with_live_frames() {
+        let dir = std::env::temp_dir().join(format!("pb_moment_gif_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let dslr_path = dir.join("pose_1.jpg");
+        ImageBuffer::from_pixel(300, 200, image::Rgb([240u8, 120, 40]))
+            .save(&dslr_path)
+            .unwrap();
+
+        let live_frames: Vec<image::RgbImage> = (0..10)
+            .map(|i| ImageBuffer::from_pixel(150, 100, image::Rgb([30 + i * 18, 90, 200])))
+            .collect();
+
+        let gif_out = dir.join("session_test_pose_1.gif");
+        CompositorService::generate_pose_moment_gif(&live_frames, &dslr_path, &gif_out).unwrap();
+        let bytes = fs::read(&gif_out).unwrap();
+        assert!(bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a"));
+        assert!(bytes.len() > 300);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compose_600dpi_doubles_dimensions_and_sets_jfif_600() {
+        let dir = std::env::temp_dir().join(format!("pb_600dpi_{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let tmpl = TemplateConfig::default_templates()[0].clone();
+        let slots: Vec<Option<RgbaImage>> = tmpl
+            .slots
+            .iter()
+            .map(|s| {
+                Some(ImageBuffer::from_pixel(
+                    s.width * 2,
+                    s.height * 2,
+                    Rgba([80, 160, 220, 255]),
+                ))
+            })
+            .collect();
+
+        let (out_path, _, cw, ch) =
+            CompositorService::compose_prepared_to_dir_with_dpi(&slots, &tmpl, "hq600", &dir, true)
+                .unwrap();
+        assert_eq!(cw, tmpl.canvas_width * 2);
+        assert_eq!(ch, tmpl.canvas_height * 2);
+        let jpg = fs::read(&out_path).unwrap();
+        // Check JFIF APP0 header contains Xdensity=600 (0x0258) & Ydensity=600 (0x0258)
+        let pos = jpg.windows(5).position(|w| w == b"JFIF\0").unwrap();
+        assert_eq!(jpg[pos + 7], 1); // units = DPI
+        assert_eq!(u16::from_be_bytes([jpg[pos + 8], jpg[pos + 9]]), 600);
+        assert_eq!(u16::from_be_bytes([jpg[pos + 10], jpg[pos + 11]]), 600);
         let _ = fs::remove_dir_all(&dir);
     }
 }

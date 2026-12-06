@@ -85,6 +85,8 @@ impl WebService {
                 .route("/download/:id", get(handle_download))
                 .route("/gif/:id", get(handle_gif_photo))
                 .route("/gif_download/:id", get(handle_gif_download))
+                .route("/gif/:id/:pose", get(handle_gif_pose_photo))
+                .route("/gif_download/:id/:pose", get(handle_gif_pose_download))
                 .route("/raw/:id/:pose", get(handle_raw_photo))
                 .route("/raw_thumb/:id/:pose", get(handle_raw_thumb))
                 .route("/raw_download/:id/:pose", get(handle_raw_download))
@@ -288,6 +290,36 @@ async fn resolve_raw_path_existing(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+fn resolve_pose_gif_path(sm: &SessionModel, sanitized_id: &str, pose: &str) -> PathBuf {
+    let comp_path = resolve_composite_path(sm, sanitized_id);
+    if let Some(comp_dir) = comp_path.parent() {
+        return comp_dir.join(format!("session_{}_pose_{}.gif", sanitized_id, pose));
+    }
+    PathBuf::from("output/composites").join(format!("session_{}_pose_{}.gif", sanitized_id, pose))
+}
+
+async fn resolve_or_build_pose_gif(
+    sm: Arc<SessionModel>,
+    sanitized_id: String,
+    pose: String,
+) -> Result<Option<PathBuf>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let pose_gif = resolve_pose_gif_path(&sm, &sanitized_id, &pose);
+        if pose_gif.exists() {
+            return Some(pose_gif);
+        }
+        let raw_path = resolve_raw_path(&sm, &sanitized_id, &pose);
+        if raw_path.exists() {
+            if let Ok(built) = CompositorService::generate_pose_moment_gif(&[], &raw_path, &pose_gif) {
+                return Some(built);
+            }
+        }
+        None
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
 async fn resolve_or_build_gif(
     sm: Arc<SessionModel>,
     sanitized_id: String,
@@ -297,6 +329,10 @@ async fn resolve_or_build_gif(
         let gif_path = comp_path.with_extension("gif");
         if gif_path.exists() {
             return Some(gif_path);
+        }
+        let p1 = resolve_pose_gif_path(&sm, &sanitized_id, "1");
+        if p1.exists() {
+            return Some(p1);
         }
         let pose_paths: Vec<PathBuf> = (1..=3u8)
             .map(|p| resolve_raw_path(&sm, &sanitized_id, &p.to_string()))
@@ -335,10 +371,10 @@ async fn handle_share_page(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .collect();
 
-    // Load customer name + available raw poses off async worker
+    // Load customer name + available raw poses & moment GIFs off async worker
     let sm_bg = sm.clone();
     let id_bg = sanitized_id.clone();
-    let (customer_name, existing_poses, has_gif) = tokio::task::spawn_blocking(move || {
+    let (customer_name, existing_poses, existing_gif_poses) = tokio::task::spawn_blocking(move || {
         let cname = sm_bg
             .get_session(&id_bg)
             .ok()
@@ -348,36 +384,45 @@ async fn handle_share_page(
         let poses: Vec<u8> = (1..=3u8)
             .filter(|pose| resolve_raw_path(&sm_bg, &id_bg, &pose.to_string()).exists())
             .collect();
-        let gif_exists = resolve_composite_path(&sm_bg, &id_bg)
-            .with_extension("gif")
-            .exists()
-            || poses.len() >= 2;
-        (cname, poses, gif_exists)
+        let gif_poses: Vec<u8> = (1..=3u8)
+            .filter(|pose| {
+                resolve_pose_gif_path(&sm_bg, &id_bg, &pose.to_string()).exists()
+                    || resolve_raw_path(&sm_bg, &id_bg, &pose.to_string()).exists()
+            })
+            .collect();
+        (cname, poses, gif_poses)
     })
     .await
     .unwrap_or_default();
 
     let subtitle = if customer_name.trim().is_empty() {
-        "Save your print collage, animated GIF & original DSLR shots below".to_string()
+        "Save your print collage, animated moment GIFs & original DSLR shots below".to_string()
     } else {
-        format!("Prepared for <strong>{}</strong> — save your photos &amp; GIF below", html_escape(customer_name.trim()))
+        format!("Prepared for <strong>{}</strong> — save your photos &amp; GIFs below", html_escape(customer_name.trim()))
     };
 
-    let gif_section = if has_gif {
+    let mut gif_cards = String::new();
+    for pose in existing_gif_poses {
+        gif_cards.push_str(&format!(
+            r#"<div class="raw-card">
+                <img src="/gif/{id}/{pose}" alt="Moment {pose}" loading="lazy">
+                <a href="/gif_download/{id}/{pose}" class="btn-sm btn-gif-sm" download="poketbooth_{id}_moment_{pose}.gif">🎞 GIF #{pose}</a>
+            </div>"#,
+            id = sanitized_id,
+            pose = pose
+        ));
+    }
+
+    let gif_section = if gif_cards.is_empty() {
+        String::new()
+    } else {
         format!(
             r#"<div class="section-card">
-                <div class="section-title">2. Animated GIF (Standalone)</div>
-                <div class="preview-wrapper">
-                    <img src="/gif/{id}" alt="Animated GIF" loading="lazy">
-                </div>
-                <a href="/gif_download/{id}" class="btn btn-gif" download="poketbooth_{id}.gif">
-                    🎞 Save Animated GIF
-                </a>
+                <div class="section-title">2. Animated Moment GIFs (3 Snaps)</div>
+                <div class="raw-grid">{cards}</div>
             </div>"#,
-            id = sanitized_id
+            cards = gif_cards
         )
-    } else {
-        String::new()
     };
 
     let mut raw_cards = String::new();
@@ -519,6 +564,10 @@ async fn handle_share_page(
             border-radius: 8px;
             text-decoration: none;
         }}
+        .btn-gif-sm {{
+            background: linear-gradient(135deg, #0284C7 0%, #4F46E5 100%);
+            color: #FFFFFF;
+        }}
         .footer {{
             margin-top: 4px;
             text-align: center;
@@ -549,7 +598,7 @@ async fn handle_share_page(
         {raw_section}
 
         <div class="footer">
-            Poketbooth &bull; 300 DPI Original Quality
+            Poketbooth &bull; Studio Print &amp; Original DSLR Quality
         </div>
     </div>
 </body>
@@ -754,6 +803,66 @@ async fn handle_gif_download(
     match fs::read(&path).await {
         Ok(data) => {
             let filename = format!("attachment; filename=\"poketbooth_{}.gif\"", sanitized_id);
+            Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/gif")
+                .header(header::CONTENT_DISPOSITION, filename)
+                .body(Body::from(data))
+                .unwrap())
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn handle_gif_pose_photo(
+    State(sm): State<Arc<SessionModel>>,
+    Path((id, pose)): Path<(String, String)>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if !matches!(pose.as_str(), "1" | "2" | "3") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let path = resolve_or_build_pose_gif(sm, sanitized_id, pose)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    match fs::read(&path).await {
+        Ok(data) => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/gif")
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(data))
+            .unwrap()),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn handle_gif_pose_download(
+    State(sm): State<Arc<SessionModel>>,
+    Path((id, pose)): Path<(String, String)>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if !matches!(pose.as_str(), "1" | "2" | "3") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let path = resolve_or_build_pose_gif(sm, sanitized_id.clone(), pose.clone())
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    match fs::read(&path).await {
+        Ok(data) => {
+            let filename = format!(
+                "attachment; filename=\"poketbooth_{}_moment_{}.gif\"",
+                sanitized_id, pose
+            );
             Ok(Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/gif")

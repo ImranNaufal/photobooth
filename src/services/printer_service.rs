@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::{error, info};
@@ -71,13 +73,23 @@ impl PrinterProvider for MockPrinter {
 pub struct DnpRx1hsPrinter {
     pub default_printer_name: String,
     pub strip_preset_printer_name: String,
+    pub high_quality: Arc<AtomicBool>,
 }
 
 impl DnpRx1hsPrinter {
     pub fn new(default_printer: String, strip_preset: String) -> Self {
+        Self::with_quality(default_printer, strip_preset, Arc::new(AtomicBool::new(true)))
+    }
+
+    pub fn with_quality(
+        default_printer: String,
+        strip_preset: String,
+        high_quality: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             default_printer_name: default_printer,
             strip_preset_printer_name: strip_preset,
+            high_quality,
         }
     }
 
@@ -196,6 +208,7 @@ impl PrinterProvider for DnpRx1hsPrinter {
 
         let clean_path = abs_path.to_string_lossy().replace('/', "\\");
         let num_copies = copies.clamp(1, 99);
+        let hq = self.high_quality.load(Ordering::Relaxed);
 
         // Fast path: dispatch through already-warm CanonBridge .NET process (checks WorkOffline BEFORE spooling)
         if let Ok(client) = reqwest::blocking::Client::builder()
@@ -210,6 +223,7 @@ impl PrinterProvider for DnpRx1hsPrinter {
                     ("fallback", self.default_printer_name.as_str()),
                     ("copies", &num_copies.to_string()),
                     ("strip", if is_strip_2x6 { "1" } else { "0" }),
+                    ("hq", if hq { "1" } else { "0" }),
                 ])
                 .send()
             {

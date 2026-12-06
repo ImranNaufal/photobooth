@@ -12,9 +12,7 @@ export component AdminModal {
     in property <string> active_template_name: "";
     in-out property <string> edit_template_name_text: "";
     in property <string> active_template_overlay: "";
-    in property <string> backdrop_filename: "";
-    in property <int> backdrop_idle_seconds: 300;
-    in property <bool> is_uploading_backdrop: false;
+    in property <bool> print_high_quality: true;
     in property <int> template_canvas_width: 1800;
     in property <int> template_canvas_height: 1200;
     in property <image> template_preview_image;
@@ -74,6 +72,7 @@ export component AdminModal {
     callback pin_clear_pressed();
     callback toggle_hardware_mode();
     callback toggle_guest_layout_choice();
+    callback toggle_print_quality();
     callback set_paper_and_orientation(string, string);
     callback import_template_png();
     callback set_box_photo(int, int);
@@ -86,9 +85,6 @@ export component AdminModal {
     callback rename_template(string);
     callback undo_template();
     callback redo_template();
-    callback upload_event_backdrop();
-    callback clear_event_backdrop();
-    callback set_backdrop_timeout(int);
     callback select_event_template(string);
     callback delete_event_template(string);
     callback change_countdown(int);
@@ -638,13 +634,13 @@ export component AdminModal {
                 }
             }
 
-            // Setting 6: Event Backdrop Poster & Auto-Idle Timeout
+            // Setting 6: Studio Print & Composite Quality (600 DPI Fine vs 300 DPI Fast)
             Rectangle {
-                height: 70px;
+                height: 62px;
                 border-radius: Theme.radius_md;
                 background: Theme.surface;
                 border-width: 1px;
-                border-color: root.backdrop_filename != "" ? rgba(99, 102, 241, 0.55) : Theme.border;
+                border-color: Theme.border;
 
                 HorizontalLayout {
                     padding-left: 16px;
@@ -653,80 +649,40 @@ export component AdminModal {
                     VerticalLayout {
                         alignment: center;
                         Text {
-                            text: "Idle Backdrop Poster (" + root.active_event_name + ")";
+                            text: "Print & Composite Quality";
                             color: Theme.text_primary;
-                            font-size: 15px;
+                            font-size: 16px;
                             font-weight: 700;
                         }
                         Text {
-                            text: (root.backdrop_filename != "" ? ("Poster: " + root.backdrop_filename) : "No backdrop poster uploaded")
-                                + "  •  Auto-idle: "
-                                + (root.backdrop_idle_seconds == 0 ? "Off" : (round(root.backdrop_idle_seconds / 60) + "m"));
-                            color: root.backdrop_filename != "" ? #a5b4fc : Theme.text_secondary;
+                            text: root.print_high_quality ? "Fine 600 DPI (Sharpest 3600x2400 print & Q98 photo, slightly slower)" : "Fast 300 DPI (High-speed 1800x1200 event print & Q98 photo)";
+                            color: root.print_high_quality ? #34d399 : #94a3b8;
                             font-size: 12px;
-                            overflow: elide;
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: center;
-
-                        for opt in [
-                            { lbl: "2m", secs: 120 },
-                            { lbl: "5m", secs: 300 },
-                            { lbl: "10m", secs: 600 },
-                            { lbl: "Off", secs: 0 },
-                        ] : KioskChipButton {
-                            width: 42px;
-                            height: 34px;
-                            radius: Theme.radius_sm;
-                            text: opt.lbl;
-                            font_size: 11px;
-                            font_weight: 800;
-                            bg: root.backdrop_idle_seconds == opt.secs ? Theme.primary : #0f172a;
-                            hover_bg: root.backdrop_idle_seconds == opt.secs ? #4f46e5 : #1e293b;
-                            pressed_bg: root.backdrop_idle_seconds == opt.secs ? #4338ca : #334155;
-                            border_col: root.backdrop_idle_seconds == opt.secs ? Theme.primary : Theme.border;
-                            text_col: #ffffff;
-                            clicked => { root.set_backdrop_timeout(opt.secs); }
-                        }
-
-                        KioskChipButton {
-                            width: 112px;
-                            height: 34px;
-                            radius: Theme.radius_pill;
-                            text: "Upload Poster";
-                            busy_text: "Loading...";
-                            font_size: 12px;
-                            font-weight: 800;
-                            enabled: !root.is_uploading_backdrop;
-                            busy: root.is_uploading_backdrop;
-                            bg: #0284c7;
-                            hover_bg: #0369a1;
-                            pressed_bg: #075985;
-                            border_col: #38bdf8;
-                            text_col: #ffffff;
-                            clicked => { root.upload_event_backdrop(); }
-                        }
-
-                        if root.backdrop_filename != "" : KioskChipButton {
-                            width: 68px;
-                            height: 34px;
-                            radius: Theme.radius_pill;
-                            text: "Clear";
-                            font_size: 12px;
-                            font_weight: 800;
-                            bg: rgba(239, 68, 68, 0.18);
-                            hover_bg: rgba(239, 68, 68, 0.32);
-                            pressed_bg: rgba(239, 68, 68, 0.48);
-                            border_col: Theme.error;
-                            text_col: #fca5a5;
-                            clicked => { root.clear_event_backdrop(); }
-                        }
+                    KioskChipButton {
+                        width: 150px;
+                        height: 36px;
+                        radius: Theme.radius_pill;
+                        text: root.print_high_quality ? "FINE 600 DPI" : "FAST 300 DPI";
+                        font_size: 12px;
+                        font_weight: 800;
+                        enabled: !root.is_saving_settings;
+                        bg: root.print_high_quality ? #059669 : #475569;
+                        hover_bg: root.print_high_quality ? #047857 : #64748b;
+                        pressed_bg: root.print_high_quality ? #065f46 : #334155;
+                        border_w: 0px;
+                        text_col: #ffffff;
+                        clicked => { root.toggle_print_quality(); }
                     }
                 }
             }
+
+
+
+
+
 
             // Save & Exit Actions
             HorizontalLayout {

@@ -764,6 +764,7 @@ namespace CanonBridge
                         string primary = query.ContainsKey("printer") ? query["printer"] : "";
                         string fallback = query.ContainsKey("fallback") ? query["fallback"] : "";
                         bool isStrip = query.ContainsKey("strip") && (query["strip"] == "1" || string.Equals(query["strip"], "true", StringComparison.OrdinalIgnoreCase));
+                        bool highQuality = !query.ContainsKey("hq") || (query["hq"] != "0" && !string.Equals(query["hq"], "false", StringComparison.OrdinalIgnoreCase));
                         int copies = 1;
                         if (query.ContainsKey("copies")) int.TryParse(query["copies"], out copies);
                         if (copies < 1) copies = 1;
@@ -793,8 +794,8 @@ namespace CanonBridge
                         try
                         {
                             var printSw = Stopwatch.StartNew();
-                            PrintImageDirect(imgPath, resolved, copies, isStrip);
-                            Log("Printed " + copies + " copy(s) (strip=" + isStrip + ") to '" + resolved + "' in " + printSw.ElapsedMilliseconds + "ms");
+                            PrintImageDirect(imgPath, resolved, copies, isStrip, highQuality);
+                            Log("Printed " + copies + " copy(s) (strip=" + isStrip + ", hq=" + highQuality + ") to '" + resolved + "' in " + printSw.ElapsedMilliseconds + "ms");
                             WriteHttpText(stream, 200, "OK", "Printed to " + resolved);
                         }
                         catch (Exception ex)
@@ -1144,9 +1145,9 @@ namespace CanonBridge
             }
         }
 
-        private static bool TryApplyDnpPrintTicket(PrintDocument pd, string printerName, bool imgIsLandscape, bool isStrip)
+        private static bool TryApplyDnpPrintTicket(PrintDocument pd, string printerName, bool imgIsLandscape, bool isStrip, bool highQuality)
         {
-            byte[] dev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip);
+            byte[] dev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip, highQuality);
             if (dev == null) return false;
             IntPtr hDev = Marshal.AllocHGlobal(dev.Length);
             try
@@ -1167,7 +1168,44 @@ namespace CanonBridge
             }
         }
 
-        private static byte[] BuildDnpDevMode(string printerName, bool imgIsLandscape, bool isStrip)
+        private static string FindResolutionOption(XmlDocument capDoc, bool highQuality)
+        {
+            XmlNodeList features = capDoc.SelectNodes("//*[local-name()='Feature']");
+            if (features == null) return null;
+            string fallbackHigh = null;
+            foreach (XmlNode f in features)
+            {
+                string fname = f.Attributes != null && f.Attributes["name"] != null ? f.Attributes["name"].Value : "";
+                if (!fname.EndsWith("PageResolution", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (XmlNode child in f.ChildNodes)
+                {
+                    if (child.LocalName != "Option") continue;
+                    string optName = child.Attributes != null && child.Attributes["name"] != null ? child.Attributes["name"].Value : "";
+                    int rx = 0, ry = 0;
+                    foreach (XmlNode sp in child.SelectNodes(".//*[local-name()='ScoredProperty']"))
+                    {
+                        string spName = sp.Attributes != null && sp.Attributes["name"] != null ? sp.Attributes["name"].Value : "";
+                        XmlNode valNode = sp.SelectSingleNode("*[local-name()='Value']");
+                        int val = 0;
+                        if (valNode != null) int.TryParse(valNode.InnerText.Trim(), out val);
+                        if (spName.EndsWith("ResolutionX", StringComparison.OrdinalIgnoreCase)) rx = val;
+                        if (spName.EndsWith("ResolutionY", StringComparison.OrdinalIgnoreCase)) ry = val;
+                    }
+                    if (highQuality)
+                    {
+                        if (rx >= 600 && ry >= 600) return optName;
+                        if ((rx >= 600 || ry >= 600) && fallbackHigh == null) fallbackHigh = optName;
+                    }
+                    else
+                    {
+                        if (rx == 300 && ry == 300) return optName;
+                    }
+                }
+            }
+            return fallbackHigh;
+        }
+
+        private static byte[] BuildDnpDevMode(string printerName, bool imgIsLandscape, bool isStrip, bool highQuality)
         {
             try
             {
@@ -1194,6 +1232,7 @@ namespace CanonBridge
                         ?? FindCapabilityOptionName(capDoc, "PageMediaSize", altPaperDisplay);
                     string cutterOptionName = FindCapabilityOptionContains(capDoc, "DocumentCUTTERCONTROL", isStrip ? "CUT_2INCH" : "CUT_STANDARD");
                     string marginOptionName = FindCapabilityOptionContains(capDoc, "DocumentPrintMargin", "MarginOff");
+                    string resOptionName = FindResolutionOption(capDoc, highQuality);
                     string orientOptionName = imgIsLandscape ? "psk:Landscape" : "psk:Portrait";
 
                     var ptDoc = new XmlDocument();
@@ -1209,6 +1248,8 @@ namespace CanonBridge
                         SetTicketFeatureOption(ptDoc, "DocumentCUTTERCONTROL", cutterOptionName);
                     if (!string.IsNullOrEmpty(marginOptionName))
                         SetTicketFeatureOption(ptDoc, "DocumentPrintMargin", marginOptionName);
+                    if (!string.IsNullOrEmpty(resOptionName))
+                        SetTicketFeatureOption(ptDoc, "PageResolution", resOptionName);
                     SetTicketFeatureOption(ptDoc, "PageOrientation", orientOptionName);
 
                     PrintTicket editedPt;
@@ -1227,7 +1268,8 @@ namespace CanonBridge
                     }
 
                     int tfsmOff = PatchDnpTfsmCutterFlag(devBytes, isStrip);
-                    Log("Built DNP DEVMODE '" + printerName + "' (strip=" + isStrip + "): Media=" + (mediaOptionName ?? "default")
+                    Log("Built DNP DEVMODE '" + printerName + "' (strip=" + isStrip + ", hq=" + highQuality + "): Media=" + (mediaOptionName ?? "default")
+                        + " Res=" + (resOptionName ?? "default")
                         + " Cutter=" + (cutterOptionName ?? "default") + " Orient=" + orientOptionName
                         + " TFSM=" + (tfsmOff >= 0 ? (tfsmOff + ":word30=" + (isStrip ? 1 : 0)) : "missing")
                         + " bytes=" + devBytes.Length);
@@ -1323,14 +1365,14 @@ namespace CanonBridge
             }
         }
 
-        private static void PrintImageDirect(string imagePath, string printerName, int copies, bool isStrip)
+        private static void PrintImageDirect(string imagePath, string printerName, int copies, bool isStrip, bool highQuality)
         {
             using (Image img = Image.FromFile(imagePath))
             {
                 bool imgIsLandscape = img.Width > img.Height;
                 for (int i = 0; i < copies; i++)
                 {
-                    byte[] rawDev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip);
+                    byte[] rawDev = BuildDnpDevMode(printerName, imgIsLandscape, isStrip, highQuality);
                     if (rawDev != null && PrintViaGdi(img, printerName, rawDev, imgIsLandscape))
                     {
                         continue;
@@ -1342,7 +1384,7 @@ namespace CanonBridge
                         pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
                         pd.OriginAtMargins = false;
 
-                        if (!TryApplyDnpPrintTicket(pd, printerName, imgIsLandscape, isStrip))
+                        if (!TryApplyDnpPrintTicket(pd, printerName, imgIsLandscape, isStrip, highQuality))
                         {
                             PaperSize chosenPaper = FindBestDnpPaperSize(pd.PrinterSettings, imgIsLandscape, isStrip);
                             if (chosenPaper != null)
