@@ -3009,6 +3009,361 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         });
     }
 
+    /// Cuts transparent photo holes inside each box of the active template image while preserving borders/decorations.
+    pub fn handle_cut_template_holes(&self) {
+        let window_weak = self.window.clone();
+        let config_lock = self.config.clone();
+        let events_lock = self.events.clone();
+        let templates_lock = self.templates.clone();
+        let history_lock = self.template_history.clone();
+
+        tokio::spawn(async move {
+            let (active_id, tmpls_path, out_dir) = {
+                let cfg = config_lock.read().await;
+                let tpath = Self::templates_file_for(&cfg);
+                let dir = tpath
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("assets/templates"));
+                (cfg.active_template_id.clone(), tpath, dir)
+            };
+
+            let tmpl_opt = {
+                let tmpls = templates_lock.read().await;
+                tmpls.iter().find(|t| t.id == active_id).cloned()
+            };
+            let Some(tmpl) = tmpl_opt else { return };
+
+            let overlay_path = PathBuf::from(&tmpl.overlay_png);
+            if tmpl.overlay_png.trim().is_empty() || !overlay_path.exists() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = window_weak.upgrade() {
+                        w.set_status_message("Upload a template image first before cutting holes.".into());
+                    }
+                });
+                return;
+            }
+            if tmpl.slots.is_empty() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = window_weak.upgrade() {
+                        w.set_status_message("No photo boxes to cut.".into());
+                    }
+                });
+                return;
+            }
+
+            let tmpl_for_cut = tmpl.clone();
+            let ts = chrono::Utc::now().timestamp_millis();
+            let dest_path = out_dir.join(format!("cut_{}.png", ts));
+            let dest_for_bg = dest_path.clone();
+
+            let cut_res = tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+                let img = image::ImageReader::open(&overlay_path)?
+                    .with_guessed_format()?
+                    .decode()?
+                    .to_rgba8();
+                let (cut_img, cut_px) = Self::cut_frame_holes_rgba(&img, &tmpl_for_cut);
+                if cut_px < 100 {
+                    return Ok(0);
+                }
+                if let Some(parent) = dest_for_bg.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                cut_img.save_with_format(&dest_for_bg, image::ImageFormat::Png)?;
+                Ok(cut_px)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("Cut holes task panicked: {}", e)));
+
+            match cut_res {
+                Ok(0) => {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = window_weak.upgrade() {
+                            w.set_status_message(
+                                "Boxes are already transparent or no solid interior detected.".into(),
+                            );
+                        }
+                    });
+                }
+                Ok(_) => {
+                    let dest_rel = dest_path.to_string_lossy().replace('\\', "/");
+                    let (before_opt, after_opt, tmpls_snapshot) = {
+                        let mut tmpls = templates_lock.write().await;
+                        if let Some(t) = tmpls.iter_mut().find(|t| t.id == active_id) {
+                            let before = t.clone();
+                            t.overlay_png = dest_rel;
+                            let after = t.clone();
+                            (Some(before), Some(after), Some(tmpls.clone()))
+                        } else {
+                            (None, None, None)
+                        }
+                    };
+                    if let (Some(before), Some(after), Some(tmpls_to_save)) =
+                        (before_opt, after_opt, tmpls_snapshot)
+                    {
+                        let snap = TemplateSnapshot {
+                            template: before,
+                            event_paper_orient: None,
+                            selected_box: 0,
+                            action_label: "Cut frame holes".to_string(),
+                        };
+                        if history_lock
+                            .lock()
+                            .await
+                            .record_if_changed(&active_id, snap, &after, None)
+                        {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                TemplateConfig::save_to_file(&tmpls_to_save, tmpls_path)
+                            })
+                            .await;
+                        }
+                    }
+
+                    Self::push_template_editor_to_ui(
+                        &window_weak,
+                        &config_lock,
+                        &templates_lock,
+                        0,
+                        Some("Cut transparent holes inside boxes! Use Undo to revert.".into()),
+                    )
+                    .await;
+                    Self::sync_event_templates_ui(
+                        &window_weak,
+                        &config_lock,
+                        &events_lock,
+                        &templates_lock,
+                    )
+                    .await;
+                    Self::push_undo_redo_counts_ui(&window_weak, &history_lock, &active_id).await;
+                }
+                Err(e) => {
+                    error!("Failed to cut template frame holes: {:?}", e);
+                    let msg = format!("Cut holes failed: {}", e);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = window_weak.upgrade() {
+                            w.set_status_message(msg.into());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    /// Adaptive per-slot flood-fill cutout: samples each box's interior color/texture spread and
+    /// cuts transparent holes strictly bounded inside each box while preserving borders, flowers & ribbons.
+    fn cut_frame_holes_rgba(
+        img: &image::RgbaImage,
+        template: &TemplateConfig,
+    ) -> (image::RgbaImage, usize) {
+        let (iw, ih) = img.dimensions();
+        if iw < 16 || ih < 16 {
+            return (img.clone(), 0);
+        }
+        let cw = template.canvas_width.max(1) as f32;
+        let ch = template.canvas_height.max(1) as f32;
+        let iw_us = iw as usize;
+        let ih_us = ih as usize;
+        let mut cut_mask = vec![false; iw_us * ih_us];
+        let mut total_cut = 0usize;
+
+        for slot in &template.slots {
+            let bx0 = ((slot.x as f32 / cw) * iw as f32).floor().max(0.0) as usize;
+            let by0 = ((slot.y as f32 / ch) * ih as f32).floor().max(0.0) as usize;
+            let bx1 = (((slot.x + slot.width) as f32 / cw) * iw as f32)
+                .ceil()
+                .min(iw as f32) as usize;
+            let by1 = (((slot.y + slot.height) as f32 / ch) * ih as f32)
+                .ceil()
+                .min(ih as f32) as usize;
+            if bx1 <= bx0 + 8 || by1 <= by0 + 8 {
+                continue;
+            }
+            let bw = bx1 - bx0;
+            let bh = by1 - by0;
+
+            // Sample central 40% patch to determine mean interior color & natural texture variance
+            let sx0 = bx0 + bw * 3 / 10;
+            let sx1 = (bx0 + bw * 7 / 10).max(sx0 + 1);
+            let sy0 = by0 + bh * 3 / 10;
+            let sy1 = (by0 + bh * 7 / 10).max(sy0 + 1);
+            let mut sum_r = 0u64;
+            let mut sum_g = 0u64;
+            let mut sum_b = 0u64;
+            let mut sample_rgb: Vec<[f32; 3]> = Vec::new();
+            let mut y = sy0;
+            while y < sy1 {
+                let mut x = sx0;
+                while x < sx1 {
+                    let p = img.get_pixel(x as u32, y as u32);
+                    if p[3] >= 200 {
+                        sum_r += p[0] as u64;
+                        sum_g += p[1] as u64;
+                        sum_b += p[2] as u64;
+                        sample_rgb.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+                    }
+                    x += 2;
+                }
+                y += 2;
+            }
+            if sample_rgb.is_empty() {
+                continue;
+            }
+            let n = sample_rgb.len() as f32;
+            let mr = sum_r as f32 / n;
+            let mg = sum_g as f32 / n;
+            let mb = sum_b as f32 / n;
+
+            let mut dists: Vec<f32> = sample_rgb
+                .iter()
+                .map(|c| {
+                    let dr = c[0] - mr;
+                    let dg = c[1] - mg;
+                    let db = c[2] - mb;
+                    (dr * dr + dg * dg + db * db).sqrt()
+                })
+                .collect();
+            dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95 = dists[(dists.len() * 95 / 100).min(dists.len() - 1)];
+            let tol = (p95 * 1.85 + 20.0).clamp(28.0, 74.0);
+            let tol_sq = tol * tol;
+
+            let matches_interior = |px: usize, py: usize| -> bool {
+                let p = img.get_pixel(px as u32, py as u32);
+                if p[3] < 200 {
+                    return true;
+                }
+                let dr = p[0] as f32 - mr;
+                let dg = p[1] as f32 - mg;
+                let db = p[2] as f32 - mb;
+                (dr * dr + dg * dg + db * db) <= tol_sq
+            };
+
+            // 4-connected BFS flood-fill from 3x3 center seeds, clamped strictly inside box bounds
+            let mut local_cut = vec![false; bw * bh];
+            let mut queue = std::collections::VecDeque::new();
+            for gy in [4usize, 5, 6] {
+                for gx in [4usize, 5, 6] {
+                    let sx = bx0 + bw * gx / 10;
+                    let sy = by0 + bh * gy / 10;
+                    let li = (sy - by0) * bw + (sx - bx0);
+                    if !local_cut[li] && matches_interior(sx, sy) {
+                        local_cut[li] = true;
+                        queue.push_back((sx, sy));
+                    }
+                }
+            }
+
+            while let Some((cx, cy)) = queue.pop_front() {
+                if cx > bx0 {
+                    let nx = cx - 1;
+                    let li = (cy - by0) * bw + (nx - bx0);
+                    if !local_cut[li] && matches_interior(nx, cy) {
+                        local_cut[li] = true;
+                        queue.push_back((nx, cy));
+                    }
+                }
+                if cx + 1 < bx1 {
+                    let nx = cx + 1;
+                    let li = (cy - by0) * bw + (nx - bx0);
+                    if !local_cut[li] && matches_interior(nx, cy) {
+                        local_cut[li] = true;
+                        queue.push_back((nx, cy));
+                    }
+                }
+                if cy > by0 {
+                    let ny = cy - 1;
+                    let li = (ny - by0) * bw + (cx - bx0);
+                    if !local_cut[li] && matches_interior(cx, ny) {
+                        local_cut[li] = true;
+                        queue.push_back((cx, ny));
+                    }
+                }
+                if cy + 1 < by1 {
+                    let ny = cy + 1;
+                    let li = (ny - by0) * bw + (cx - bx0);
+                    if !local_cut[li] && matches_interior(cx, ny) {
+                        local_cut[li] = true;
+                        queue.push_back((cx, ny));
+                    }
+                }
+            }
+
+            // Fill tiny isolated interior specks (<= 180px) that do not touch the box boundary
+            let mut visited_island = vec![false; bw * bh];
+            for ly in 1..(bh.saturating_sub(1)) {
+                for lx in 1..(bw.saturating_sub(1)) {
+                    let start = ly * bw + lx;
+                    if local_cut[start] || visited_island[start] {
+                        continue;
+                    }
+                    visited_island[start] = true;
+                    let mut comp = vec![(lx, ly)];
+                    let mut touches_edge = false;
+                    let mut head = 0usize;
+                    while head < comp.len() {
+                        let (ix, iy) = comp[head];
+                        head += 1;
+                        if ix == 0 || iy == 0 || ix + 1 == bw || iy + 1 == bh {
+                            touches_edge = true;
+                        }
+                        for (nx, ny) in [
+                            (ix.wrapping_sub(1), iy),
+                            (ix + 1, iy),
+                            (ix, iy.wrapping_sub(1)),
+                            (ix, iy + 1),
+                        ] {
+                            if nx < bw && ny < bh {
+                                let ni = ny * bw + nx;
+                                if !local_cut[ni] && !visited_island[ni] {
+                                    visited_island[ni] = true;
+                                    comp.push((nx, ny));
+                                }
+                            }
+                        }
+                    }
+                    if !touches_edge && comp.len() <= 180 {
+                        for (ix, iy) in comp {
+                            local_cut[iy * bw + ix] = true;
+                        }
+                    }
+                }
+            }
+
+            for ly in 0..bh {
+                for lx in 0..bw {
+                    if local_cut[ly * bw + lx] {
+                        let gi = (by0 + ly) * iw_us + (bx0 + lx);
+                        if !cut_mask[gi] {
+                            cut_mask[gi] = true;
+                            total_cut += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut out = img.clone();
+        for y in 0..ih_us {
+            for x in 0..iw_us {
+                let gi = y * iw_us + x;
+                if cut_mask[gi] {
+                    out.get_pixel_mut(x as u32, y as u32)[3] = 0;
+                } else {
+                    let touches_cut = (x > 0 && cut_mask[gi - 1])
+                        || (x + 1 < iw_us && cut_mask[gi + 1])
+                        || (y > 0 && cut_mask[gi - iw_us])
+                        || (y + 1 < ih_us && cut_mask[gi + iw_us]);
+                    if touches_cut {
+                        let px = out.get_pixel_mut(x as u32, y as u32);
+                        px[3] = ((px[3] as u16 * 145) / 255) as u8;
+                    }
+                }
+            }
+        }
+
+        (out, total_cut)
+    }
+
     /// Renders the clean template background/overlay image scaled for the interactive canvas editor.
     fn render_template_preview_rgba(template: &TemplateConfig) -> (Vec<u8>, u32, u32) {
         let cw = template.canvas_width.max(1);
@@ -3017,8 +3372,14 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
         let pw = ((cw as f32 * scale).round() as u32).max(100);
         let ph = ((ch as f32 * scale).round() as u32).max(100);
 
-        let mut canvas: image::RgbaImage =
-            image::ImageBuffer::from_pixel(pw, ph, image::Rgba([248, 250, 252, 255]));
+        // Subtle Photoshop-style checkerboard so transparent cutouts are immediately visible
+        let mut canvas: image::RgbaImage = image::ImageBuffer::from_fn(pw, ph, |x, y| {
+            if ((x / 10) + (y / 10)) % 2 == 0 {
+                image::Rgba([241, 245, 249, 255])
+            } else {
+                image::Rgba([203, 213, 225, 255])
+            }
+        });
 
         let overlay_path = Path::new(&template.overlay_png);
         if !template.overlay_png.is_empty() && overlay_path.exists() {
@@ -3517,6 +3878,74 @@ mod tests {
             assert_eq!(cur.name, "Wedding Gold");
         }
         assert!(test_dir.join("templates.json").exists());
+
+        let _ = std::fs::remove_dir_all(&test_dir);
+    }
+
+    #[tokio::test]
+    async fn test_cut_frame_holes_preserves_border_and_supports_undo() {
+        let (ac, test_dir) =
+            make_test_admin(Box::new(MockCamera::new()), Box::new(MockPrinter::new()));
+        // Build a synthetic emerald-green template with a gold border around slot 0
+        let mut img: image::RgbaImage =
+            image::ImageBuffer::from_pixel(300, 200, image::Rgba([14, 72, 66, 255]));
+        // Draw gold border box (x: 40..140, y: 40..140)
+        for x in 40..140u32 {
+            for t in 0..4u32 {
+                img.put_pixel(x, 40 + t, image::Rgba([218, 185, 88, 255]));
+                img.put_pixel(x, 136 + t, image::Rgba([218, 185, 88, 255]));
+            }
+        }
+        for y in 40..140u32 {
+            for t in 0..4u32 {
+                img.put_pixel(40 + t, y, image::Rgba([218, 185, 88, 255]));
+                img.put_pixel(136 + t, y, image::Rgba([218, 185, 88, 255]));
+            }
+        }
+
+        let src_jpg = test_dir.join("orig_emerald.png");
+        img.save(&src_jpg).unwrap();
+
+        let active_id = ac.config.read().await.active_template_id.clone();
+        {
+            let mut tmpls = ac.templates.write().await;
+            let t = tmpls.iter_mut().find(|t| t.id == active_id).unwrap();
+            t.canvas_width = 300;
+            t.canvas_height = 200;
+            t.overlay_png = src_jpg.to_string_lossy().to_string();
+            t.slots = vec![crate::models::template_model::SlotCoordinate {
+                index: 0,
+                photo_number: 1,
+                x: 36,
+                y: 36,
+                width: 108,
+                height: 108,
+            }];
+        }
+
+        ac.handle_cut_template_holes();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let cut_path = {
+            let tmpls = ac.templates.read().await;
+            PathBuf::from(&tmpls.iter().find(|t| t.id == active_id).unwrap().overlay_png)
+        };
+        assert_ne!(cut_path, src_jpg);
+        assert!(cut_path.exists());
+        let decoded = image::open(&cut_path).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(90, 90)[3], 0, "Center inside gold frame must be transparent");
+        assert_eq!(decoded.get_pixel(41, 41)[3], 255, "Gold border must stay opaque");
+        assert_eq!(decoded.get_pixel(10, 10)[3], 255, "Outer emerald background must stay opaque");
+
+        // Undo reverts overlay_png back to original file cleanly
+        assert_eq!(ac.template_history.lock().await.counts(&active_id), (1, 0));
+        ac.handle_undo_template();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let restored_path = {
+            let tmpls = ac.templates.read().await;
+            PathBuf::from(&tmpls.iter().find(|t| t.id == active_id).unwrap().overlay_png)
+        };
+        assert_eq!(restored_path, src_jpg);
 
         let _ = std::fs::remove_dir_all(&test_dir);
     }

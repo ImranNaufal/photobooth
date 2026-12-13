@@ -75,6 +75,7 @@ export component AdminModal {
     callback toggle_print_quality();
     callback set_paper_and_orientation(string, string);
     callback import_template_png();
+    callback cut_template_holes();
     callback set_box_photo(int, int);
     callback update_box_rect(int, int, int, int, int);
     callback preview_drag_box(int, int, int, int, int, bool, bool) -> SnapGuideResult;
@@ -1428,22 +1429,42 @@ export component AdminModal {
                             }
                         }
 
-                        // Upload PNG/JPG (auto-detects transparent cutouts) + Sync All / 2x Set / Reset
-                        KioskChipButton {
-                            height: 42px;
-                            radius: Theme.radius_pill;
-                            text: "Upload PNG / JPG (Auto-Detect Boxes)";
-                            busy_text: "Importing Template...";
-                            font_size: 13px;
-                            font_weight: 800;
-                            enabled: !root.is_importing_template;
-                            busy: root.is_importing_template;
-                            bg: Theme.primary_gradient;
-                            hover_bg: Theme.primary_hover_gradient;
-                            pressed_bg: @linear-gradient(135deg, #3730a3 0%, #9d174d 100%);
-                            border_w: 0px;
-                            text_col: #ffffff;
-                            clicked => { root.import_template_png(); }
+                        // Upload PNG/JPG + 1-Click Cut Holes (make box interiors transparent)
+                        HorizontalLayout {
+                            spacing: 8px;
+                            KioskChipButton {
+                                horizontal-stretch: 2;
+                                height: 42px;
+                                radius: Theme.radius_pill;
+                                text: "Upload PNG / JPG";
+                                busy_text: "Importing...";
+                                font_size: 13px;
+                                font_weight: 800;
+                                enabled: !root.is_importing_template;
+                                busy: root.is_importing_template;
+                                bg: Theme.primary_gradient;
+                                hover_bg: Theme.primary_hover_gradient;
+                                pressed_bg: @linear-gradient(135deg, #3730a3 0%, #9d174d 100%);
+                                border_w: 0px;
+                                text_col: #ffffff;
+                                clicked => { root.import_template_png(); }
+                            }
+                            KioskChipButton {
+                                horizontal-stretch: 1;
+                                height: 42px;
+                                radius: Theme.radius_pill;
+                                text: "Cut Holes";
+                                font_size: 12px;
+                                font_weight: 800;
+                                enabled: !root.is_importing_template && root.active_template_overlay != "" && root.active_template_overlay != "None";
+                                bg: rgba(2, 132, 199, 0.22);
+                                hover_bg: rgba(2, 132, 199, 0.36);
+                                pressed_bg: rgba(2, 132, 199, 0.50);
+                                border_col: #38bdf8;
+                                hover_border_col: #7dd3fc;
+                                text_col: #7dd3fc;
+                                clicked => { root.cut_template_holes(); }
+                            }
                         }
 
                         HorizontalLayout {

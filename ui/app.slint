@@ -155,6 +155,7 @@ export component AppWindow inherits Window {
     callback set_paper_and_orientation(string, string);
     callback open_template_editor();
     callback import_template_png();
+    callback cut_template_holes();
     callback set_box_photo(int, int);
     callback update_box_rect(int, int, int, int, int);
     callback preview_drag_box(int, int, int, int, int, bool, bool) -> SnapGuideResult;
@@ -434,6 +435,9 @@ export component AppWindow inherits Window {
         }
         import_template_png => {
             root.import_template_png();
+        }
+        cut_template_holes => {
+            root.cut_template_holes();
         }
         set_box_photo(b, p) => {
             root.set_box_photo(b, p);

@@ -322,6 +322,12 @@ fn main() -> anyhow::Result<()> {
     }
     {
         let ac = admin_controller.clone();
+        window.on_cut_template_holes(move || {
+            ac.handle_cut_template_holes();
+        });
+    }
+    {
+        let ac = admin_controller.clone();
         window.on_set_box_photo(move |box_idx, photo_num| {
             ac.handle_set_box_photo(box_idx, photo_num);
         });
