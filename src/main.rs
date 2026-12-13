@@ -181,6 +181,53 @@ fn main() -> anyhow::Result<()> {
         });
     }
     {
+        let win = window.as_weak();
+        window.on_customer_key_input(move |is_phone, text| {
+            if let Some(w) = win.upgrade() {
+                if is_phone {
+                    let mut cur = w.get_customer_phone().to_string();
+                    for ch in text.chars() {
+                        if cur.chars().count() >= 20 {
+                            break;
+                        }
+                        if ch.is_ascii_digit() || ch == '+' || ch == '-' {
+                            cur.push(ch);
+                        }
+                    }
+                    w.set_customer_phone(cur.into());
+                } else {
+                    let mut cur = w.get_customer_name().to_string();
+                    for ch in text.chars() {
+                        if cur.chars().count() >= 40 {
+                            break;
+                        }
+                        if !ch.is_control() {
+                            cur.push(ch);
+                        }
+                    }
+                    w.set_customer_name(cur.into());
+                    w.set_show_customer_name_error(false);
+                }
+            }
+        });
+    }
+    {
+        let win = window.as_weak();
+        window.on_customer_backspace(move |is_phone| {
+            if let Some(w) = win.upgrade() {
+                if is_phone {
+                    let mut cur = w.get_customer_phone().to_string();
+                    cur.pop();
+                    w.set_customer_phone(cur.into());
+                } else {
+                    let mut cur = w.get_customer_name().to_string();
+                    cur.pop();
+                    w.set_customer_name(cur.into());
+                }
+            }
+        });
+    }
+    {
         let bc = booth_controller.clone();
         window.on_cancel_session(move || {
             bc.handle_cancel_session();

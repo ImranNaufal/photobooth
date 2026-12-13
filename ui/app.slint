@@ -133,6 +133,8 @@ export component AppWindow inherits Window {
     callback start_session(string, string);
     callback cancel_session();
     callback idle_activity();
+    callback customer_key_input(bool, string);
+    callback customer_backspace(bool);
     callback print_current_session(int);
     callback finish_session();
     callback retake_session();
@@ -318,6 +320,12 @@ export component AppWindow inherits Window {
         }
         idle_activity => {
             root.idle_activity();
+        }
+        customer_key_input(is_phone, text) => {
+            root.customer_key_input(is_phone, text);
+        }
+        customer_backspace(is_phone) => {
+            root.customer_backspace(is_phone);
         }
         start_session(cname, cphone) => {
             root.start_session(cname, cphone);

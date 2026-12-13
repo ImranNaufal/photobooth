@@ -1,6 +1,7 @@
 import { Theme, EventTemplateItem } from "../theme.slint";
 import { AnimatedButton } from "../components/animated_button.slint";
 import { KioskChipButton } from "../components/kiosk_chip_button.slint";
+import { KioskKeyboard } from "../components/kiosk_keyboard.slint";
 import { SparkleIcon, CameraIcon, PrinterIcon, QrIcon, ArrowLeftIcon } from "../components/icons.slint";
 
 export component IdleView {
@@ -8,6 +9,8 @@ export component IdleView {
     callback back_to_events();
     callback select_template(string);
     callback idle_activity();
+    callback customer_key_input(bool, string);
+    callback customer_backspace(bool);
 
     in property <string> active_template_id: "default-4r-3pose";
     in property <bool> allow_guest_layout_choice: true;
@@ -22,6 +25,9 @@ export component IdleView {
     in property <image> backdrop_image;
     property <int> template_page: 0;
     property <int> total_pages: max(1, ceil(root.event_templates.length / 3));
+    property <bool> keyboard_open: false;
+    property <int> active_input_field: 0; // 0 = Name, 1 = Phone
+    property <bool> show_kb: root.keyboard_open && !root.backdrop_active && !root.is_session_transitioning;
 
     Rectangle {
         width: 100%;
@@ -49,13 +55,65 @@ export component IdleView {
             opacity: 0.09;
         }
 
-        // Main Center Attract Container
+        // Physical keyboard support (no TextInput so Windows TabTip never steals focus in fullscreen)
+        idle_key_scope := FocusScope {
+            width: 100%;
+            height: 100%;
+            key-pressed(event) => {
+                if (root.backdrop_active || root.is_session_transitioning) {
+                    return reject;
+                }
+                if (event.text == Key.Escape) {
+                    root.keyboard_open = false;
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.keyboard_open = false;
+                    root.idle_activity();
+                    root.start_session(root.customer_name, root.customer_phone);
+                    return accept;
+                }
+                if (event.text == Key.Tab) {
+                    root.active_input_field = root.active_input_field == 0 ? 1 : 0;
+                    root.keyboard_open = true;
+                    root.idle_activity();
+                    return accept;
+                }
+                if (event.text == Key.Backspace) {
+                    root.customer_backspace(root.active_input_field == 1);
+                    root.idle_activity();
+                    return accept;
+                }
+                if (event.text != "" && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                    root.show_customer_name_error = false;
+                    root.customer_key_input(root.active_input_field == 1, event.text);
+                    root.idle_activity();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        // Tap outside inputs/keyboard to dismiss on-screen keyboard
+        if root.show_kb : TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                root.keyboard_open = false;
+                root.idle_activity();
+            }
+        }
+
+        // Main Center Attract Container (shifts neatly above on-screen keyboard when open)
         VerticalLayout {
+            y: 0px;
+            width: 100%;
+            height: root.show_kb ? (parent.height - 304px) : parent.height;
             alignment: center;
-            spacing: 18px;
+            spacing: root.show_kb ? 12px : 18px;
 
             // Brand / Title badge
-            HorizontalLayout {
+            if !root.show_kb : HorizontalLayout {
                 alignment: center;
                 Rectangle {
                     width: 240px;
@@ -89,14 +147,14 @@ export component IdleView {
 
             // Hero Headline
             Text {
-                text: "Capture The Moment";
+                text: root.show_kb ? "Enter Your Details" : "Capture The Moment";
                 color: Theme.text_primary;
-                font-size: 54px;
+                font-size: root.show_kb ? 34px : 54px;
                 font-weight: 800;
                 horizontal-alignment: center;
             }
 
-            Text {
+            if !root.show_kb : Text {
                 text: "Instant high-resolution photo prints & digital QR download";
                 color: Theme.text_secondary;
                 font-size: 20px;
@@ -104,7 +162,7 @@ export component IdleView {
             }
 
             // Feature Journey Badges (native Slint vector icons)
-            HorizontalLayout {
+            if !root.show_kb : HorizontalLayout {
                 alignment: center;
                 spacing: 16px;
 
@@ -361,87 +419,100 @@ export component IdleView {
                 }
             }
 
-            // Guest Identity Inputs (Name required + Phone optional)
+            // Guest Identity Inputs (Custom Kiosk Touch Fields — avoids Windows TabTip transparency bug in fullscreen)
             HorizontalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 560px;
-                    height: 50px;
+                    width: 580px;
+                    height: 54px;
                     HorizontalLayout {
                         spacing: 12px;
 
+                        // Name field
                         Rectangle {
+                            property <bool> is_active: root.show_kb && root.active_input_field == 0;
                             horizontal-stretch: 1.35;
-                            height: 50px;
+                            height: 54px;
                             border-radius: Theme.radius_md;
-                            background: #0f172a;
-                            border-width: (root.show_customer_name_error || ti_cname.has-focus) ? 2px : 1px;
-                            border-color: root.show_customer_name_error ? Theme.error : (ti_cname.has-focus ? Theme.primary : Theme.border_highlight);
+                            background: is_active ? #162238 : #0f172a;
+                            border-width: (root.show_customer_name_error || is_active) ? 2px : 1px;
+                            border-color: root.show_customer_name_error ? Theme.error : (is_active ? Theme.primary : Theme.border_highlight);
+                            clip: true;
+
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: !root.is_session_transitioning;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.active_input_field = 0;
+                                    root.keyboard_open = true;
+                                    root.show_customer_name_error = false;
+                                    idle_key_scope.focus();
+                                    root.idle_activity();
+                                }
+                            }
+
                             HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                Rectangle {
-                                    if root.customer_name == "" : Text {
-                                        width: 100%;
-                                        height: 100%;
-                                        text: "Your Name *";
-                                        color: root.show_customer_name_error ? #fca5a5 : Theme.text_muted;
-                                        font-size: 14px;
-                                        vertical-alignment: center;
-                                    }
-                                    ti_cname := TextInput {
-                                        width: 100%;
-                                        height: 100%;
-                                        text <=> root.customer_name;
-                                        enabled: !root.is_session_transitioning;
-                                        single-line: true;
-                                        color: Theme.text_primary;
-                                        font-size: 15px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                        edited => {
-                                            root.show_customer_name_error = false;
-                                            root.idle_activity();
-                                        }
-                                    }
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: root.customer_name == ""
+                                        ? (is_active ? "|" : "Your Name *")
+                                        : (is_active ? (root.customer_name + "|") : root.customer_name);
+                                    color: root.customer_name == ""
+                                        ? (root.show_customer_name_error ? #fca5a5 : (is_active ? Theme.primary : Theme.text_muted))
+                                        : Theme.text_primary;
+                                    font-size: 16px;
+                                    font-weight: root.customer_name == "" ? 500 : 700;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
 
+                        // Phone field (optional)
                         Rectangle {
+                            property <bool> is_active: root.show_kb && root.active_input_field == 1;
                             horizontal-stretch: 1.0;
-                            height: 50px;
+                            height: 54px;
                             border-radius: Theme.radius_md;
-                            background: #0f172a;
-                            border-width: ti_cphone.has-focus ? 2px : 1px;
-                            border-color: ti_cphone.has-focus ? Theme.primary : Theme.border_highlight;
+                            background: is_active ? #162238 : #0f172a;
+                            border-width: is_active ? 2px : 1px;
+                            border-color: is_active ? Theme.primary : Theme.border_highlight;
+                            clip: true;
+
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: !root.is_session_transitioning;
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.active_input_field = 1;
+                                    root.keyboard_open = true;
+                                    idle_key_scope.focus();
+                                    root.idle_activity();
+                                }
+                            }
+
                             HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                Rectangle {
-                                    if root.customer_phone == "" : Text {
-                                        width: 100%;
-                                        height: 100%;
-                                        text: "Phone (Optional)";
-                                        color: Theme.text_muted;
-                                        font-size: 14px;
-                                        vertical-alignment: center;
-                                    }
-                                    ti_cphone := TextInput {
-                                        width: 100%;
-                                        height: 100%;
-                                        text <=> root.customer_phone;
-                                        input-type: number;
-                                        enabled: !root.is_session_transitioning;
-                                        single-line: true;
-                                        color: Theme.text_primary;
-                                        font-size: 15px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                        edited => {
-                                            root.idle_activity();
-                                        }
-                                    }
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: root.customer_phone == ""
+                                        ? (is_active ? "|" : "Phone (Optional)")
+                                        : (is_active ? (root.customer_phone + "|") : root.customer_phone);
+                                    color: root.customer_phone == ""
+                                        ? (is_active ? Theme.primary : Theme.text_muted)
+                                        : Theme.text_primary;
+                                    font-size: 16px;
+                                    font-weight: root.customer_phone == "" ? 500 : 700;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                         }
@@ -455,10 +526,10 @@ export component IdleView {
                 cta_btn := AnimatedButton {
                     text: "TOUCH TO START";
                     busy_text: "STARTING SESSION...";
-                    font_size: 24px;
+                    font_size: root.show_kb ? 20px : 24px;
                     width: 360px;
                     btn_width: 360px;
-                    btn_height: 74px;
+                    btn_height: root.show_kb ? 60px : 74px;
                     primary: true;
                     enabled: !root.is_session_transitioning;
                     busy: root.is_session_transitioning;
@@ -466,6 +537,13 @@ export component IdleView {
                     clicked => {
                         if (!root.is_session_transitioning) {
                             root.idle_activity();
+                            if (root.customer_name == "") {
+                                root.active_input_field = 0;
+                                root.keyboard_open = true;
+                                idle_key_scope.focus();
+                            } else {
+                                root.keyboard_open = false;
+                            }
                             root.start_session(root.customer_name, root.customer_phone);
                         }
                     }
@@ -473,7 +551,7 @@ export component IdleView {
             }
 
             // Subtitle
-            Text {
+            if !root.show_kb : Text {
                 text: "Tap anywhere on the button to begin your photo session";
                 color: Theme.text_muted;
                 font-size: 15px;
@@ -534,7 +612,42 @@ export component IdleView {
             border_col: Theme.border_highlight;
             text_col: #c7d2fe;
             clicked => {
+                root.keyboard_open = false;
                 root.backdrop_active = true;
+            }
+        }
+
+        // Built-in Opaque Kiosk Touch Keyboard (docked at bottom; never triggers Windows TabTip)
+        if root.show_kb : KioskKeyboard {
+            x: 0px;
+            y: parent.height - self.height;
+            width: 100%;
+            numeric_mode: root.active_input_field == 1;
+            active_label: root.active_input_field == 1 ? "Phone (Optional)" : "Your Name *";
+            key_pressed(ch) => {
+                root.show_customer_name_error = false;
+                root.customer_key_input(root.active_input_field == 1, ch);
+                root.idle_activity();
+            }
+            backspace_pressed => {
+                root.customer_backspace(root.active_input_field == 1);
+                root.idle_activity();
+            }
+            clear_pressed => {
+                if (root.active_input_field == 1) {
+                    root.customer_phone = "";
+                } else {
+                    root.customer_name = "";
+                }
+                root.idle_activity();
+            }
+            switch_field_pressed => {
+                root.active_input_field = root.active_input_field == 0 ? 1 : 0;
+                root.idle_activity();
+            }
+            done_pressed => {
+                root.keyboard_open = false;
+                root.idle_activity();
             }
         }
 
@@ -557,6 +670,7 @@ export component IdleView {
                 height: 100%;
                 mouse-cursor: pointer;
                 clicked => {
+                    root.keyboard_open = false;
                     root.backdrop_active = false;
                     root.idle_activity();
                 }

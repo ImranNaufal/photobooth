@@ -1,0 +1,365 @@
+import { Theme } from "../theme.slint";
+import { KioskChipButton } from "kiosk_chip_button.slint";
+
+export component KioskKeyboard {
+    in property <bool> numeric_mode: false;
+    in property <string> active_label: "Your Name *";
+    in-out property <bool> uppercase: true;
+
+    callback key_pressed(string);
+    callback backspace_pressed();
+    callback clear_pressed();
+    callback switch_field_pressed();
+    callback done_pressed();
+
+    height: 304px;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0b1120;
+        border-width: 1px;
+        border-color: #334155;
+
+        // Absorb touches inside keyboard panel so background tap doesn't dismiss it
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: center;
+
+            // Top mini status bar
+            HorizontalLayout {
+                alignment: center;
+                spacing: 16px;
+                height: 28px;
+
+                Text {
+                    text: "Typing: " + root.active_label;
+                    color: #a5b4fc;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            // QWERTY Mode (Customer Name)
+            if !root.numeric_mode : VerticalLayout {
+                spacing: 8px;
+                alignment: center;
+
+                // Row 1: Q - P
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    for k in (root.uppercase
+                        ? ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
+                        : ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]) : KioskChipButton {
+                        width: 76px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: k;
+                        font_size: 20px;
+                        font-weight: 700;
+                        bg: #1e293b;
+                        hover_bg: #2d3f59;
+                        pressed_bg: #4f46e5;
+                        border_col: #334155;
+                        text_col: Theme.text_primary;
+                        clicked => { root.key_pressed(k); }
+                    }
+                }
+
+                // Row 2: A - L
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    for k in (root.uppercase
+                        ? ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
+                        : ["a", "s", "d", "f", "g", "h", "j", "k", "l"]) : KioskChipButton {
+                        width: 76px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: k;
+                        font_size: 20px;
+                        font-weight: 700;
+                        bg: #1e293b;
+                        hover_bg: #2d3f59;
+                        pressed_bg: #4f46e5;
+                        border_col: #334155;
+                        text_col: Theme.text_primary;
+                        clicked => { root.key_pressed(k); }
+                    }
+                }
+
+                // Row 3: Case toggle + Z - M + Backspace
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    KioskChipButton {
+                        width: 94px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: root.uppercase ? "ABC" : "abc";
+                        font_size: 15px;
+                        font-weight: 800;
+                        bg: root.uppercase ? #312e81 : #1e293b;
+                        hover_bg: #3730a3;
+                        pressed_bg: #4f46e5;
+                        border_col: root.uppercase ? #818cf8 : #334155;
+                        text_col: #e0e7ff;
+                        clicked => { root.uppercase = !root.uppercase; }
+                    }
+
+                    for k in (root.uppercase
+                        ? ["Z", "X", "C", "V", "B", "N", "M"]
+                        : ["z", "x", "c", "v", "b", "n", "m"]) : KioskChipButton {
+                        width: 76px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: k;
+                        font_size: 20px;
+                        font-weight: 700;
+                        bg: #1e293b;
+                        hover_bg: #2d3f59;
+                        pressed_bg: #4f46e5;
+                        border_col: #334155;
+                        text_col: Theme.text_primary;
+                        clicked => { root.key_pressed(k); }
+                    }
+
+                    KioskChipButton {
+                        width: 112px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: "DEL";
+                        font_size: 16px;
+                        font-weight: 800;
+                        bg: #451a1a;
+                        hover_bg: #7f1d1d;
+                        pressed_bg: #991b1b;
+                        border_col: #ef4444;
+                        text_col: #fecaca;
+                        clicked => { root.backspace_pressed(); }
+                    }
+                }
+
+                // Row 4: CLEAR + SPACE + PHONE + DONE
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    KioskChipButton {
+                        width: 116px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: "CLEAR";
+                        font_size: 14px;
+                        font-weight: 800;
+                        bg: #1e293b;
+                        hover_bg: #334155;
+                        pressed_bg: #475569;
+                        border_col: #475569;
+                        text_col: #cbd5e1;
+                        clicked => { root.clear_pressed(); }
+                    }
+
+                    KioskChipButton {
+                        width: 360px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: "SPACE";
+                        font_size: 15px;
+                        font-weight: 700;
+                        bg: #1e293b;
+                        hover_bg: #2d3f59;
+                        pressed_bg: #4f46e5;
+                        border_col: #334155;
+                        text_col: #cbd5e1;
+                        clicked => { root.key_pressed(" "); }
+                    }
+
+                    KioskChipButton {
+                        width: 132px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: "PHONE ->";
+                        font_size: 14px;
+                        font-weight: 800;
+                        bg: #1e293b;
+                        hover_bg: #334155;
+                        pressed_bg: #475569;
+                        border_col: #6366f1;
+                        text_col: #c7d2fe;
+                        clicked => { root.switch_field_pressed(); }
+                    }
+
+                    KioskChipButton {
+                        width: 148px;
+                        height: 52px;
+                        radius: Theme.radius_sm;
+                        text: "DONE";
+                        font_size: 16px;
+                        font-weight: 800;
+                        bg: #065f46;
+                        hover_bg: #047857;
+                        pressed_bg: #059669;
+                        border_col: #10b981;
+                        text_col: #ecfdf5;
+                        clicked => { root.done_pressed(); }
+                    }
+                }
+            }
+
+            // Numeric Mode (Phone Optional)
+            if root.numeric_mode : HorizontalLayout {
+                alignment: center;
+                spacing: 16px;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for d in ["1", "2", "3"] : KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: d;
+                            font_size: 22px;
+                            font-weight: 700;
+                            bg: #1e293b;
+                            hover_bg: #2d3f59;
+                            pressed_bg: #4f46e5;
+                            border_col: #334155;
+                            text_col: Theme.text_primary;
+                            clicked => { root.key_pressed(d); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for d in ["4", "5", "6"] : KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: d;
+                            font_size: 22px;
+                            font-weight: 700;
+                            bg: #1e293b;
+                            hover_bg: #2d3f59;
+                            pressed_bg: #4f46e5;
+                            border_col: #334155;
+                            text_col: Theme.text_primary;
+                            clicked => { root.key_pressed(d); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for d in ["7", "8", "9"] : KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: d;
+                            font_size: 22px;
+                            font-weight: 700;
+                            bg: #1e293b;
+                            hover_bg: #2d3f59;
+                            pressed_bg: #4f46e5;
+                            border_col: #334155;
+                            text_col: Theme.text_primary;
+                            clicked => { root.key_pressed(d); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: "CLEAR";
+                            font_size: 14px;
+                            font-weight: 800;
+                            bg: #1e293b;
+                            hover_bg: #334155;
+                            pressed_bg: #475569;
+                            border_col: #475569;
+                            text_col: #cbd5e1;
+                            clicked => { root.clear_pressed(); }
+                        }
+                        KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: "0";
+                            font_size: 22px;
+                            font-weight: 700;
+                            bg: #1e293b;
+                            hover_bg: #2d3f59;
+                            pressed_bg: #4f46e5;
+                            border_col: #334155;
+                            text_col: Theme.text_primary;
+                            clicked => { root.key_pressed("0"); }
+                        }
+                        KioskChipButton {
+                            width: 116px;
+                            height: 52px;
+                            radius: Theme.radius_sm;
+                            text: "DEL";
+                            font_size: 16px;
+                            font-weight: 800;
+                            bg: #451a1a;
+                            hover_bg: #7f1d1d;
+                            pressed_bg: #991b1b;
+                            border_col: #ef4444;
+                            text_col: #fecaca;
+                            clicked => { root.backspace_pressed(); }
+                        }
+                    }
+                }
+
+                // Side action buttons for numeric keypad
+                VerticalLayout {
+                    spacing: 10px;
+                    alignment: center;
+
+                    KioskChipButton {
+                        width: 156px;
+                        height: 108px;
+                        radius: Theme.radius_sm;
+                        text: "<- NAME";
+                        font_size: 16px;
+                        font-weight: 800;
+                        bg: #1e293b;
+                        hover_bg: #334155;
+                        pressed_bg: #475569;
+                        border_col: #6366f1;
+                        text_col: #c7d2fe;
+                        clicked => { root.switch_field_pressed(); }
+                    }
+
+                    KioskChipButton {
+                        width: 156px;
+                        height: 108px;
+                        radius: Theme.radius_sm;
+                        text: "DONE";
+                        font_size: 18px;
+                        font-weight: 800;
+                        bg: #065f46;
+                        hover_bg: #047857;
+                        pressed_bg: #059669;
+                        border_col: #10b981;
+                        text_col: #ecfdf5;
+                        clicked => { root.done_pressed(); }
+                    }
+                }
+            }
+        }
+    }
+}
