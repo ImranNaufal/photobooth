@@ -33,6 +33,7 @@ export component EventHubView {
     in property <string> backdrop_filename: "";
     in property <int> backdrop_idle_seconds: 300;
     in property <bool> is_uploading_backdrop: false;
+    in property <bool> is_fullscreen: true;
 
     // Event History properties
     in property <[EventHistoryItem]> event_history_items: [];
@@ -67,6 +68,7 @@ export component EventHubView {
     callback upload_event_backdrop();
     callback clear_event_backdrop();
     callback set_backdrop_timeout(int);
+    callback toggle_fullscreen();
 
     Rectangle {
         width: 100%;
@@ -167,6 +169,21 @@ export component EventHubView {
                         hover_bg: #253349;
                         pressed_bg: #3b4b63;
                         clicked => { root.show_history = false; }
+                    }
+
+                    KioskChipButton {
+                        width: 96px;
+                        height: 40px;
+                        radius: Theme.radius_pill;
+                        text: root.is_fullscreen ? "Window" : "Fullscreen";
+                        font_size: 12px;
+                        font_weight: 700;
+                        bg: Theme.surface;
+                        hover_bg: #253349;
+                        pressed_bg: #3b4b63;
+                        border_col: Theme.border;
+                        text_col: Theme.text_secondary;
+                        clicked => { root.toggle_fullscreen(); }
                     }
 
                     // Clean Settings button (crisp text, no broken glyph)

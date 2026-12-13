@@ -543,12 +543,13 @@ export component IdleView {
             width: 100%;
             height: 100%;
             background: #000000;
+            clip: true;
 
             Image {
                 width: 100%;
                 height: 100%;
                 source: root.backdrop_image;
-                image-fit: contain;
+                image-fit: cover;
             }
 
             TouchArea {

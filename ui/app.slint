@@ -48,6 +48,7 @@ export component AppWindow inherits Window {
     in-out property <bool> allow_guest_layout_choice: true;
     in-out property <bool> auto_print_enabled: true;
     in-out property <bool> print_high_quality: true;
+    in-out property <bool> is_fullscreen: true;
     in-out property <bool> is_printing_busy: false;
     in-out property <bool> is_launching_booth: false;
     in-out property <bool> is_session_transitioning: false;
@@ -177,6 +178,7 @@ export component AppWindow inherits Window {
     callback open_event_folder(string);
     callback open_file_in_viewer(string);
     callback reprint_history_item(string, bool, int);
+    callback toggle_fullscreen();
 
     // View Routing
     if root.current_state == AppState.EventHub : EventHubView {
@@ -221,6 +223,7 @@ export component AppWindow inherits Window {
         backdrop_filename: root.backdrop_filename;
         backdrop_idle_seconds: root.backdrop_idle_seconds;
         is_uploading_backdrop: root.is_uploading_backdrop;
+        is_fullscreen: root.is_fullscreen;
 
         create_event(name, paper, orient) => {
             root.create_event(name, paper, orient);
@@ -288,6 +291,9 @@ export component AppWindow inherits Window {
         }
         set_backdrop_timeout(secs) => {
             root.set_backdrop_timeout(secs);
+        }
+        toggle_fullscreen => {
+            root.toggle_fullscreen();
         }
     }
 

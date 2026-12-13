@@ -100,9 +100,11 @@ fn main() -> anyhow::Result<()> {
     let shared_templates = Arc::new(RwLock::new(templates));
     let shared_events = Arc::new(RwLock::new(events));
 
-    // 7. Initialize Slint Window
+    // 7. Initialize Slint Window (auto-launch in true borderless fullscreen for kiosk display)
     let window = AppWindow::new()?;
     let weak_window = window.as_weak();
+    window.window().set_fullscreen(true);
+    window.set_is_fullscreen(true);
 
     // Set initial window properties from configuration
     window.set_is_hardware_mode(config.hardware_mode);
@@ -156,6 +158,16 @@ fn main() -> anyhow::Result<()> {
     event_controller.refresh_event_hub();
 
     // 9. Wire Slint Callbacks to Controllers
+    {
+        let win = window.as_weak();
+        window.on_toggle_fullscreen(move || {
+            if let Some(w) = win.upgrade() {
+                let next = !w.window().is_fullscreen();
+                w.window().set_fullscreen(next);
+                w.set_is_fullscreen(next);
+            }
+        });
+    }
     {
         let bc = booth_controller.clone();
         window.on_start_session(move |cname, cphone| {
