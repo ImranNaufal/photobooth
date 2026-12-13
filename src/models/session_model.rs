@@ -213,7 +213,18 @@ impl SessionModel {
         .unwrap_or((0, 0))
     }
 
+    /// Deletes all session records belonging to a specific event.
+    pub fn delete_by_event(&self, event_id: &str) -> anyhow::Result<usize> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("Mutex poison error: {}", e))?;
+        let deleted = conn.execute("DELETE FROM sessions WHERE event_id = ?1", params![event_id])?;
+        Ok(deleted)
+    }
+
     /// Returns global print sheet totals (`all-time` and `today_local` in local time).
+    #[allow(dead_code)]
     pub fn global_print_stats_for_date(&self, today_local: NaiveDate) -> PrintStatsSummary {
         let Ok(conn) = self.conn.lock() else {
             return PrintStatsSummary::default();
@@ -242,6 +253,57 @@ impl SessionModel {
         summary
     }
 
+    /// Returns global print sheet totals strictly for sessions belonging to `event_ids`.
+    /// Orphaned sessions from deleted events are excluded.
+    pub fn global_print_stats_for_events_on_date(
+        &self,
+        event_ids: &[String],
+        today_local: NaiveDate,
+    ) -> PrintStatsSummary {
+        if event_ids.is_empty() {
+            return PrintStatsSummary::default();
+        }
+        let allowed: std::collections::HashSet<&str> =
+            event_ids.iter().map(|s| s.as_str()).collect();
+        let Ok(conn) = self.conn.lock() else {
+            return PrintStatsSummary::default();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT event_id, created_at, printed_copies FROM sessions WHERE printed_copies > 0",
+        ) else {
+            return PrintStatsSummary::default();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u32>(2)?,
+            ))
+        }) else {
+            return PrintStatsSummary::default();
+        };
+
+        let mut summary = PrintStatsSummary::default();
+        for row in rows.flatten() {
+            let (ev_id, created_at, copies) = row;
+            if !allowed.contains(ev_id.as_str()) {
+                continue;
+            }
+            summary.total_prints_all = summary.total_prints_all.saturating_add(copies);
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&created_at) {
+                if dt.with_timezone(&Local).date_naive() == today_local {
+                    summary.total_prints_today = summary.total_prints_today.saturating_add(copies);
+                }
+            }
+        }
+        summary
+    }
+
+    pub fn global_print_stats_for_events(&self, event_ids: &[String]) -> PrintStatsSummary {
+        self.global_print_stats_for_events_on_date(event_ids, Local::now().date_naive())
+    }
+
+    #[allow(dead_code)]
     pub fn global_print_stats(&self) -> PrintStatsSummary {
         self.global_print_stats_for_date(Local::now().date_naive())
     }
@@ -383,5 +445,55 @@ mod tests {
         model.add_printed_copies_by_composite("output/s4.jpg", 3).unwrap();
         assert_eq!(model.count_event_stats("ev-a"), (3, 9));
         assert_eq!(model.count_event_stats("ev-b"), (1, 4));
+    }
+
+    #[test]
+    fn test_delete_by_event_and_global_stats_ignore_orphaned_events() {
+        let conn = Connection::open_in_memory().unwrap();
+        let model = SessionModel {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        model.init_db().unwrap();
+
+        let today_local = Local.with_ymd_and_hms(2026, 12, 13, 18, 0, 0).unwrap();
+        let yesterday_local = Local.with_ymd_and_hms(2026, 12, 12, 18, 0, 0).unwrap();
+
+        model
+            .create_session(&make_session("s1", &today_local.to_rfc3339(), "ev-live", 1))
+            .unwrap();
+        model
+            .create_session(&make_session("s2", &today_local.to_rfc3339(), "ev-orphan", 3))
+            .unwrap();
+        model
+            .create_session(&make_session(
+                "s3",
+                &yesterday_local.to_rfc3339(),
+                "ev-orphan",
+                24,
+            ))
+            .unwrap();
+
+        // Only count sessions belonging to currently existing events
+        let live_ids = vec!["ev-live".to_string()];
+        let filtered = model.global_print_stats_for_events_on_date(&live_ids, today_local.date_naive());
+        assert_eq!(
+            filtered,
+            PrintStatsSummary {
+                total_prints_all: 1,
+                total_prints_today: 1,
+            }
+        );
+
+        // Empty live event list yields zeroes
+        assert_eq!(
+            model.global_print_stats_for_events_on_date(&[], today_local.date_naive()),
+            PrintStatsSummary::default()
+        );
+
+        // Deleting an event removes all its session rows immediately
+        let deleted = model.delete_by_event("ev-orphan").unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(model.count_event_stats("ev-orphan"), (0, 0));
+        assert_eq!(model.count_event_stats("ev-live"), (1, 1));
     }
 }

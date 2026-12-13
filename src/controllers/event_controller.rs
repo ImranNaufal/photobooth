@@ -121,8 +121,13 @@ impl EventController {
         }
     }
 
-    fn collect_print_stats(sm: &SessionModel, event_id: &str) -> (PrintStatsSummary, i32, i32) {
-        let global = sm.global_print_stats();
+    fn collect_print_stats(
+        sm: &SessionModel,
+        existing_events: &[EventConfig],
+        event_id: &str,
+    ) -> (PrintStatsSummary, i32, i32) {
+        let existing_ids: Vec<String> = existing_events.iter().map(|e| e.id.clone()).collect();
+        let global = sm.global_print_stats_for_events(&existing_ids);
         let (ev_sessions, ev_prints) = if event_id.is_empty() {
             (0, 0)
         } else {
@@ -321,7 +326,7 @@ impl EventController {
                         show_archived,
                         req_page,
                     );
-                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &active_id_for_stats);
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &ev_list_bg, &active_id_for_stats);
                     (items, pg, tp, tc, g, s, p)
                 })
                 .await
@@ -452,7 +457,7 @@ impl EventController {
                 tokio::task::spawn_blocking(move || {
                     let (items, pg, tp, tc) =
                         Self::build_filtered_page(&ev_list, &tmpl_list, &sm_bg, "", false, 0);
-                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &new_id_for_stats);
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &ev_list, &new_id_for_stats);
                     (items, pg, tp, tc, g, s, p)
                 })
                 .await
@@ -499,9 +504,9 @@ impl EventController {
         let window_weak = self.window.clone();
 
         tokio::spawn(async move {
-            let selected = {
+            let (selected, ev_list_snapshot) = {
                 let ev_list = events_lock.read().await;
-                ev_list.iter().find(|e| e.id == event_id).cloned()
+                (ev_list.iter().find(|e| e.id == event_id).cloned(), ev_list.clone())
             };
 
             if let Some(ev) = selected {
@@ -515,7 +520,7 @@ impl EventController {
                 let (global_stats, active_shots, active_prints) =
                     tokio::task::spawn_blocking(move || {
                         let _ = cfg_snapshot.save();
-                        Self::collect_print_stats(&session_model, &ev_id_stats)
+                        Self::collect_print_stats(&session_model, &ev_list_snapshot, &ev_id_stats)
                     })
                     .await
                     .unwrap_or_default();
@@ -1017,6 +1022,7 @@ impl EventController {
         let is_reprinting = self.is_reprinting.clone();
         let printer_provider = self.printer_provider.clone();
         let session_model = self.session_model.clone();
+        let events_lock = self.events.clone();
         let history_cache = self.history_cache.clone();
         let window_weak = self.window.clone();
 
@@ -1077,11 +1083,17 @@ impl EventController {
             let global_stats_opt = if printed_ok {
                 let sm = session_model.clone();
                 let comp_clone = composite_path.clone();
+                let existing_ids: Vec<String> = events_lock
+                    .read()
+                    .await
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .collect();
                 tokio::task::spawn_blocking(move || {
                     if let Err(e) = sm.add_printed_copies_by_composite(&comp_clone, safe_copies as u32) {
                         error!("Failed to increment reprinted copies in DB: {:?}", e);
                     }
-                    sm.global_print_stats()
+                    sm.global_print_stats_for_events(&existing_ids)
                 })
                 .await
                 .ok()
@@ -1249,7 +1261,12 @@ impl EventController {
                     .or_else(|| evs.first().cloned());
                 (next, evs.clone())
             };
+            let sm_del = session_model.clone();
+            let deleted_event_id = event_id.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = sm_del.delete_by_event(&deleted_event_id) {
+                    error!("Failed to delete sessions for event {}: {:?}", deleted_event_id, e);
+                }
                 if let Some(def) = created_default {
                     let _ = def.ensure_dirs();
                 }
@@ -1284,7 +1301,7 @@ impl EventController {
                         show_archived,
                         req_page,
                     );
-                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &next_id_stats);
+                    let (g, s, p) = Self::collect_print_stats(&sm_bg, &ev_list, &next_id_stats);
                     (items, pg, tp, tc, g, s, p)
                 })
                 .await
