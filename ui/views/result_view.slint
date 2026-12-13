@@ -17,9 +17,11 @@ export component ResultView {
     in property <bool> auto_print_enabled: true;
     in-out property <string> copies_text: "1";
 
+    in property <string> active_kb_target: "";
     callback print_session(int);
     callback finish_session();
     callback retake_session();
+    callback open_keyboard(string, string, bool);
 
     Rectangle {
         width: 100%;
@@ -275,7 +277,11 @@ export component ResultView {
                                     width: 124px;
                                     height: 52px;
                                     value_text <=> root.copies_text;
+                                    is_active: root.active_kb_target == "result_copies";
                                     enabled: !root.is_printing_busy && !root.is_session_transitioning;
+                                    edit_requested => {
+                                        root.open_keyboard("result_copies", "Print Copies", true);
+                                    }
                                 }
 
                                 AnimatedButton {

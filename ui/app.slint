@@ -1,6 +1,7 @@
 import { Theme, EventListItem, TemplateSlotItem, EventHistoryItem, EventTemplateItem, SnapGuideResult } from "theme.slint";
 import { AnimatedButton } from "components/animated_button.slint";
 import { FlashOverlay } from "components/flash_overlay.slint";
+import { KioskKeyboard } from "components/kiosk_keyboard.slint";
 import { EventHubView } from "views/event_hub_view.slint";
 import { IdleView } from "views/idle_view.slint";
 import { CaptureView } from "views/capture_view.slint";
@@ -29,6 +30,14 @@ export component AppWindow inherits Window {
 
     // Public Root Properties required by PRD
     in-out property <AppState> current_state: AppState.EventHub;
+    changed current_state => {
+        root.kb_target = "";
+    }
+    in-out property <string> kb_target: "";
+    in-out property <string> kb_label: "";
+    in-out property <bool> kb_numeric: false;
+    in-out property <string> template_edit_w_text: "810";
+    in-out property <string> template_edit_h_text: "510";
     in-out property <image> live_view_image;
     in-out property <image> composite_result_image;
     in-out property <image> qr_code_image;
@@ -135,6 +144,10 @@ export component AppWindow inherits Window {
     callback idle_activity();
     callback customer_key_input(bool, string);
     callback customer_backspace(bool);
+    callback kb_input(string, string);
+    callback kb_backspace(string);
+    callback kb_clear(string);
+    callback kb_done(string);
     callback print_current_session(int);
     callback finish_session();
     callback retake_session();
@@ -226,6 +239,7 @@ export component AppWindow inherits Window {
         backdrop_idle_seconds: root.backdrop_idle_seconds;
         is_uploading_backdrop: root.is_uploading_backdrop;
         is_fullscreen: root.is_fullscreen;
+        active_kb_target: root.kb_target;
 
         create_event(name, paper, orient) => {
             root.create_event(name, paper, orient);
@@ -297,6 +311,12 @@ export component AppWindow inherits Window {
         toggle_fullscreen => {
             root.toggle_fullscreen();
         }
+        open_keyboard(target, label, numeric) => {
+            root.kb_target = target;
+            root.kb_label = label;
+            root.kb_numeric = numeric;
+            global_kb_scope.focus();
+        }
     }
 
     if root.current_state == AppState.Idle : IdleView {
@@ -367,18 +387,28 @@ export component AppWindow inherits Window {
         is_session_transitioning: root.is_session_transitioning;
         auto_print_enabled: root.auto_print_enabled;
         copies_text <=> root.result_copies_text;
+        active_kb_target: root.kb_target;
 
         print_session(copies) => {
+            root.kb_target = "";
             root.is_printing_busy = true;
             root.print_current_session(copies);
         }
         finish_session => {
+            root.kb_target = "";
             root.is_session_transitioning = true;
             root.finish_session();
         }
         retake_session => {
+            root.kb_target = "";
             root.is_session_transitioning = true;
             root.retake_session();
+        }
+        open_keyboard(target, label, numeric) => {
+            root.kb_target = target;
+            root.kb_label = label;
+            root.kb_numeric = numeric;
+            global_kb_scope.focus();
         }
     }
 
@@ -393,6 +423,9 @@ export component AppWindow inherits Window {
         active_orientation: root.active_orientation;
         active_template_name: root.active_template_name;
         edit_template_name_text <=> root.edit_template_name_text;
+        edit_w_text <=> root.template_edit_w_text;
+        edit_h_text <=> root.template_edit_h_text;
+        active_kb_target: root.kb_target;
         active_template_overlay: root.active_template_overlay;
         print_high_quality: root.print_high_quality;
         template_canvas_width: root.template_canvas_width;
@@ -520,8 +553,101 @@ export component AppWindow inherits Window {
             );
         }
         close_admin => {
+            root.kb_target = "";
             root.admin_show_live_camera = false;
             root.return_to_event_hub();
+        }
+        open_keyboard(target, label, numeric) => {
+            root.kb_target = target;
+            root.kb_label = label;
+            root.kb_numeric = numeric;
+            global_kb_scope.focus();
+        }
+    }
+
+    // Physical keyboard capture for global kiosk keyboard overlay (Event Hub, Template Editor, Copy Stepper)
+    global_kb_scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (root.kb_target == "") {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                root.kb_done(root.kb_target);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.kb_done(root.kb_target);
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                root.kb_backspace(root.kb_target);
+                return accept;
+            }
+            if (event.text != "" && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                root.kb_input(root.kb_target, event.text);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Global Built-in Opaque Kiosk Touch Keyboard Overlay (eliminates Windows TabTip across entire app)
+    if root.kb_target != "" : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        // Tap outside keyboard to finish & close
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: parent.height - 332px;
+            clicked => {
+                root.kb_done(root.kb_target);
+            }
+        }
+
+        KioskKeyboard {
+            x: 0px;
+            y: parent.height - self.height;
+            width: 100%;
+            numeric_mode: root.kb_numeric;
+            active_label: root.kb_label;
+            preview_text: root.kb_target == "event_search" ? root.event_search_query
+                : (root.kb_target == "new_event_name" ? root.new_event_name
+                : (root.kb_target == "history_search" ? root.history_search_query
+                : (root.kb_target == "template_name" ? root.edit_template_name_text
+                : (root.kb_target == "box_w" ? root.template_edit_w_text
+                : (root.kb_target == "box_h" ? root.template_edit_h_text
+                : (root.kb_target == "result_copies" ? root.result_copies_text
+                : (root.kb_target == "history_copies" ? root.history_copies_text : "")))))));
+            show_switch_button: root.kb_target == "box_w" || root.kb_target == "box_h";
+            numeric_switch_text: root.kb_target == "box_w" ? "HEIGHT ->" : "<- WIDTH";
+
+            key_pressed(ch) => {
+                root.kb_input(root.kb_target, ch);
+            }
+            backspace_pressed => {
+                root.kb_backspace(root.kb_target);
+            }
+            clear_pressed => {
+                root.kb_clear(root.kb_target);
+            }
+            switch_field_pressed => {
+                if (root.kb_target == "box_w") {
+                    root.kb_target = "box_h";
+                    root.kb_label = "Box Height (px)";
+                } else if (root.kb_target == "box_h") {
+                    root.kb_target = "box_w";
+                    root.kb_label = "Box Width (px)";
+                }
+            }
+            done_pressed => {
+                root.kb_done(root.kb_target);
+            }
         }
     }
 

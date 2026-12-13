@@ -228,6 +228,169 @@ fn main() -> anyhow::Result<()> {
         });
     }
     {
+        let win = window.as_weak();
+        let ec = event_controller.clone();
+        window.on_kb_input(move |target, text| {
+            let Some(w) = win.upgrade() else { return; };
+            let append_text = |mut cur: String, max_len: usize, digits_only: bool| -> String {
+                for ch in text.chars() {
+                    if cur.chars().count() >= max_len {
+                        break;
+                    }
+                    if digits_only {
+                        if ch.is_ascii_digit() {
+                            cur.push(ch);
+                        }
+                    } else if !ch.is_control() {
+                        cur.push(ch);
+                    }
+                }
+                cur
+            };
+            match target.as_str() {
+                "event_search" => {
+                    let next = append_text(w.get_event_search_query().to_string(), 60, false);
+                    w.set_event_search_query(next.clone().into());
+                    ec.handle_filter_events(next, w.get_event_show_archived_tab(), 0);
+                }
+                "new_event_name" => {
+                    let next = append_text(w.get_new_event_name().to_string(), 60, false);
+                    if !next.is_empty() {
+                        w.set_show_new_event_name_error(false);
+                    }
+                    w.set_new_event_name(next.into());
+                }
+                "history_search" => {
+                    let next = append_text(w.get_history_search_query().to_string(), 60, false);
+                    w.set_history_search_query(next.clone().into());
+                    ec.handle_filter_history(next);
+                }
+                "template_name" => {
+                    let next = append_text(w.get_edit_template_name_text().to_string(), 60, false);
+                    w.set_edit_template_name_text(next.into());
+                }
+                "box_w" => {
+                    let next = append_text(w.get_template_edit_w_text().to_string(), 4, true);
+                    w.set_template_edit_w_text(next.into());
+                }
+                "box_h" => {
+                    let next = append_text(w.get_template_edit_h_text().to_string(), 4, true);
+                    w.set_template_edit_h_text(next.into());
+                }
+                "result_copies" => {
+                    let next = append_text(w.get_result_copies_text().to_string(), 2, true);
+                    w.set_result_copies_text(next.into());
+                }
+                "history_copies" => {
+                    let next = append_text(w.get_history_copies_text().to_string(), 2, true);
+                    w.set_history_copies_text(next.into());
+                }
+                _ => {}
+            }
+        });
+    }
+    {
+        let win = window.as_weak();
+        let ec = event_controller.clone();
+        window.on_kb_backspace(move |target| {
+            let Some(w) = win.upgrade() else { return; };
+            match target.as_str() {
+                "event_search" => {
+                    let mut cur = w.get_event_search_query().to_string();
+                    cur.pop();
+                    w.set_event_search_query(cur.clone().into());
+                    ec.handle_filter_events(cur, w.get_event_show_archived_tab(), 0);
+                }
+                "new_event_name" => {
+                    let mut cur = w.get_new_event_name().to_string();
+                    cur.pop();
+                    w.set_new_event_name(cur.into());
+                }
+                "history_search" => {
+                    let mut cur = w.get_history_search_query().to_string();
+                    cur.pop();
+                    w.set_history_search_query(cur.clone().into());
+                    ec.handle_filter_history(cur);
+                }
+                "template_name" => {
+                    let mut cur = w.get_edit_template_name_text().to_string();
+                    cur.pop();
+                    w.set_edit_template_name_text(cur.into());
+                }
+                "box_w" => {
+                    let mut cur = w.get_template_edit_w_text().to_string();
+                    cur.pop();
+                    w.set_template_edit_w_text(cur.into());
+                }
+                "box_h" => {
+                    let mut cur = w.get_template_edit_h_text().to_string();
+                    cur.pop();
+                    w.set_template_edit_h_text(cur.into());
+                }
+                "result_copies" => {
+                    let mut cur = w.get_result_copies_text().to_string();
+                    cur.pop();
+                    w.set_result_copies_text(cur.into());
+                }
+                "history_copies" => {
+                    let mut cur = w.get_history_copies_text().to_string();
+                    cur.pop();
+                    w.set_history_copies_text(cur.into());
+                }
+                _ => {}
+            }
+        });
+    }
+    {
+        let win = window.as_weak();
+        let ec = event_controller.clone();
+        window.on_kb_clear(move |target| {
+            let Some(w) = win.upgrade() else { return; };
+            match target.as_str() {
+                "event_search" => {
+                    w.set_event_search_query("".into());
+                    ec.handle_filter_events(String::new(), w.get_event_show_archived_tab(), 0);
+                }
+                "new_event_name" => w.set_new_event_name("".into()),
+                "history_search" => {
+                    w.set_history_search_query("".into());
+                    ec.handle_filter_history(String::new());
+                }
+                "template_name" => w.set_edit_template_name_text("".into()),
+                "box_w" => w.set_template_edit_w_text("".into()),
+                "box_h" => w.set_template_edit_h_text("".into()),
+                "result_copies" => w.set_result_copies_text("".into()),
+                "history_copies" => w.set_history_copies_text("".into()),
+                _ => {}
+            }
+        });
+    }
+    {
+        let win = window.as_weak();
+        let ac = admin_controller.clone();
+        window.on_kb_done(move |target| {
+            let Some(w) = win.upgrade() else { return; };
+            match target.as_str() {
+                "template_name" => {
+                    let name = w.get_edit_template_name_text().to_string();
+                    if !name.trim().is_empty() {
+                        ac.handle_rename_template(name);
+                    }
+                }
+                "result_copies" => {
+                    let val = w.get_result_copies_text().parse::<i32>().unwrap_or(1).clamp(1, 99);
+                    w.set_result_copies_text(val.to_string().into());
+                }
+                "history_copies" => {
+                    let val = w.get_history_copies_text().parse::<i32>().unwrap_or(1).clamp(1, 99);
+                    w.set_history_copies_text(val.to_string().into());
+                }
+                _ => {}
+            }
+            w.set_kb_target("".into());
+        });
+    }
+    {
         let bc = booth_controller.clone();
         window.on_cancel_session(move || {
             bc.handle_cancel_session();

@@ -4,6 +4,10 @@ import { KioskChipButton } from "kiosk_chip_button.slint";
 export component KioskKeyboard {
     in property <bool> numeric_mode: false;
     in property <string> active_label: "Your Name *";
+    in property <string> preview_text: "";
+    in property <bool> show_switch_button: false;
+    in property <string> switch_button_text: "PHONE ->";
+    in property <string> numeric_switch_text: "<- NAME";
     in-out property <bool> uppercase: true;
 
     callback key_pressed(string);
@@ -12,7 +16,7 @@ export component KioskKeyboard {
     callback switch_field_pressed();
     callback done_pressed();
 
-    height: 304px;
+    height: 332px;
 
     Rectangle {
         width: 100%;
@@ -28,32 +32,78 @@ export component KioskKeyboard {
         }
 
         VerticalLayout {
-            padding-top: 10px;
-            padding-bottom: 14px;
+            padding-top: 8px;
+            padding-bottom: 12px;
             padding-left: 20px;
             padding-right: 20px;
-            spacing: 8px;
+            spacing: 7px;
             alignment: center;
 
-            // Top mini status bar
+            // Top live preview bar (ensures typed value is always visible even for lower-screen fields)
             HorizontalLayout {
                 alignment: center;
-                spacing: 16px;
-                height: 28px;
+                spacing: 12px;
+                height: 34px;
 
-                Text {
-                    text: "Typing: " + root.active_label;
-                    color: #a5b4fc;
-                    font-size: 13px;
-                    font-weight: 700;
-                    vertical-alignment: center;
+                Rectangle {
+                    width: 680px;
+                    height: 32px;
+                    border-radius: Theme.radius_sm;
+                    background: #162238;
+                    border-width: 1px;
+                    border-color: #4f46e5;
+                    clip: true;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: root.active_label + ":";
+                            color: #a5b4fc;
+                            font-size: 12px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.preview_text + "|";
+                            color: Theme.text_primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
                 }
             }
 
-            // QWERTY Mode (Customer Name)
+            // QWERTY Mode (with compact 1-0 number row for Event / Template names)
             if !root.numeric_mode : VerticalLayout {
-                spacing: 8px;
+                spacing: 7px;
                 alignment: center;
+
+                // Row 0: 1 - 0
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    for d in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] : KioskChipButton {
+                        width: 76px;
+                        height: 40px;
+                        radius: Theme.radius_sm;
+                        text: d;
+                        font_size: 17px;
+                        font-weight: 700;
+                        bg: #172033;
+                        hover_bg: #2d3f59;
+                        pressed_bg: #4f46e5;
+                        border_col: #334155;
+                        text_col: #cbd5e1;
+                        clicked => { root.key_pressed(d); }
+                    }
+                }
 
                 // Row 1: Q - P
                 HorizontalLayout {
@@ -63,10 +113,10 @@ export component KioskKeyboard {
                         ? ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
                         : ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]) : KioskChipButton {
                         width: 76px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: k;
-                        font_size: 20px;
+                        font_size: 19px;
                         font-weight: 700;
                         bg: #1e293b;
                         hover_bg: #2d3f59;
@@ -85,10 +135,10 @@ export component KioskKeyboard {
                         ? ["A", "S", "D", "F", "G", "H", "J", "K", "L"]
                         : ["a", "s", "d", "f", "g", "h", "j", "k", "l"]) : KioskChipButton {
                         width: 76px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: k;
-                        font_size: 20px;
+                        font_size: 19px;
                         font-weight: 700;
                         bg: #1e293b;
                         hover_bg: #2d3f59;
@@ -106,7 +156,7 @@ export component KioskKeyboard {
 
                     KioskChipButton {
                         width: 94px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: root.uppercase ? "ABC" : "abc";
                         font_size: 15px;
@@ -123,10 +173,10 @@ export component KioskKeyboard {
                         ? ["Z", "X", "C", "V", "B", "N", "M"]
                         : ["z", "x", "c", "v", "b", "n", "m"]) : KioskChipButton {
                         width: 76px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: k;
-                        font_size: 20px;
+                        font_size: 19px;
                         font-weight: 700;
                         bg: #1e293b;
                         hover_bg: #2d3f59;
@@ -138,7 +188,7 @@ export component KioskKeyboard {
 
                     KioskChipButton {
                         width: 112px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: "DEL";
                         font_size: 16px;
@@ -152,14 +202,14 @@ export component KioskKeyboard {
                     }
                 }
 
-                // Row 4: CLEAR + SPACE + PHONE + DONE
+                // Row 4: CLEAR + SPACE + optional Switch + DONE
                 HorizontalLayout {
                     alignment: center;
                     spacing: 8px;
 
                     KioskChipButton {
                         width: 116px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: "CLEAR";
                         font_size: 14px;
@@ -173,8 +223,8 @@ export component KioskKeyboard {
                     }
 
                     KioskChipButton {
-                        width: 360px;
-                        height: 52px;
+                        width: root.show_switch_button ? 360px : 500px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: "SPACE";
                         font_size: 15px;
@@ -187,11 +237,11 @@ export component KioskKeyboard {
                         clicked => { root.key_pressed(" "); }
                     }
 
-                    KioskChipButton {
+                    if root.show_switch_button : KioskChipButton {
                         width: 132px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
-                        text: "PHONE ->";
+                        text: root.switch_button_text;
                         font_size: 14px;
                         font-weight: 800;
                         bg: #1e293b;
@@ -204,7 +254,7 @@ export component KioskKeyboard {
 
                     KioskChipButton {
                         width: 148px;
-                        height: 52px;
+                        height: 48px;
                         radius: Theme.radius_sm;
                         text: "DONE";
                         font_size: 16px;
@@ -219,7 +269,7 @@ export component KioskKeyboard {
                 }
             }
 
-            // Numeric Mode (Phone Optional)
+            // Numeric Mode (Phone, Box Size W/H, Print Copies)
             if root.numeric_mode : HorizontalLayout {
                 alignment: center;
                 spacing: 16px;
@@ -230,7 +280,7 @@ export component KioskKeyboard {
                         spacing: 10px;
                         for d in ["1", "2", "3"] : KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: d;
                             font_size: 22px;
@@ -247,7 +297,7 @@ export component KioskKeyboard {
                         spacing: 10px;
                         for d in ["4", "5", "6"] : KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: d;
                             font_size: 22px;
@@ -264,7 +314,7 @@ export component KioskKeyboard {
                         spacing: 10px;
                         for d in ["7", "8", "9"] : KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: d;
                             font_size: 22px;
@@ -281,7 +331,7 @@ export component KioskKeyboard {
                         spacing: 10px;
                         KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: "CLEAR";
                             font_size: 14px;
@@ -295,7 +345,7 @@ export component KioskKeyboard {
                         }
                         KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: "0";
                             font_size: 22px;
@@ -309,7 +359,7 @@ export component KioskKeyboard {
                         }
                         KioskChipButton {
                             width: 116px;
-                            height: 52px;
+                            height: 54px;
                             radius: Theme.radius_sm;
                             text: "DEL";
                             font_size: 16px;
@@ -329,11 +379,11 @@ export component KioskKeyboard {
                     spacing: 10px;
                     alignment: center;
 
-                    KioskChipButton {
+                    if root.show_switch_button : KioskChipButton {
                         width: 156px;
-                        height: 108px;
+                        height: 112px;
                         radius: Theme.radius_sm;
-                        text: "<- NAME";
+                        text: root.numeric_switch_text;
                         font_size: 16px;
                         font-weight: 800;
                         bg: #1e293b;
@@ -346,7 +396,7 @@ export component KioskKeyboard {
 
                     KioskChipButton {
                         width: 156px;
-                        height: 108px;
+                        height: root.show_switch_button ? 112px : 234px;
                         radius: Theme.radius_sm;
                         text: "DONE";
                         font_size: 18px;

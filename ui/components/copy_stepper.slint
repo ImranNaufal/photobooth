@@ -4,8 +4,10 @@ import { KioskChipButton } from "kiosk_chip_button.slint";
 export component CopyStepper {
     in-out property <string> value_text: "1";
     in property <bool> enabled: true;
+    in property <bool> is_active: false;
     in property <int> min_val: 1;
     in property <int> max_val: 99;
+    callback edit_requested();
     out property <int> numeric_val: root.value_text.is-float()
         ? clamp(round(root.value_text.to-float()), root.min_val, root.max_val)
         : root.min_val;
@@ -20,7 +22,7 @@ export component CopyStepper {
         border-radius: Theme.radius_md;
         background: #0f172a;
         border-width: 1px;
-        border-color: ti_copies.has-focus ? Theme.primary : Theme.border_highlight;
+        border-color: root.is_active ? Theme.primary : Theme.border_highlight;
         opacity: root.enabled ? 1.0 : 0.55;
 
         HorizontalLayout {
@@ -48,28 +50,29 @@ export component CopyStepper {
                 horizontal-stretch: 1;
                 height: 100%;
                 border-radius: Theme.radius_sm;
-                background: ti_copies.has-focus ? rgba(99, 102, 241, 0.14) : transparent;
+                background: root.is_active ? rgba(99, 102, 241, 0.14) : transparent;
 
-                ti_copies := TextInput {
+                TouchArea {
                     width: 100%;
                     height: 100%;
-                    text <=> root.value_text;
-                    input-type: number;
                     enabled: root.enabled;
-                    single-line: true;
+                    mouse-cursor: root.enabled ? pointer : default;
+                    clicked => {
+                        if (root.enabled) {
+                            root.edit_requested();
+                        }
+                    }
+                }
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.is_active ? (root.value_text + "|") : root.value_text;
                     color: Theme.text_primary;
                     font-size: 16px;
                     font-weight: 800;
                     horizontal-alignment: center;
                     vertical-alignment: center;
-                    accepted => {
-                        root.commit_value();
-                    }
-                    changed has-focus => {
-                        if (!self.has-focus) {
-                            root.commit_value();
-                        }
-                    }
                 }
             }
 

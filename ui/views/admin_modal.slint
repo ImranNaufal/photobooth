@@ -47,8 +47,9 @@ export component AdminModal {
     property <int> tmpl_page: 0;
     property <int> tmpl_total_pages: max(1, ceil(root.event_templates.length / 3));
     property <int> safe_tmpl_page: min(root.tmpl_page, max(0, root.tmpl_total_pages - 1));
-    property <string> edit_w_text: "810";
-    property <string> edit_h_text: "510";
+    in-out property <string> edit_w_text: "810";
+    in-out property <string> edit_h_text: "510";
+    in property <string> active_kb_target: "";
 
     changed template_slots => {
         if (root.selected_template_box >= 0 && root.selected_template_box < root.template_slots.length) {
@@ -95,6 +96,7 @@ export component AdminModal {
     callback apply_update();
     callback save_and_close();
     callback close_admin();
+    callback open_keyboard(string, string, bool);
 
     Rectangle {
         width: 100%;
@@ -815,7 +817,7 @@ export component AdminModal {
             x: (parent.width - self.width) / 2;
 
             key-pressed(ev) => {
-                if (ev.modifiers.control && !ev.modifiers.alt && !ti_tname.has-focus && !self.box_size_focused) {
+                if (ev.modifiers.control && !ev.modifiers.alt && root.active_kb_target == "") {
                     if (ev.text == "z" || ev.text == "Z") {
                         if (ev.modifiers.shift) {
                             root.redo_template();
@@ -1340,34 +1342,36 @@ export component AdminModal {
                                     horizontal-stretch: 1;
                                     height: 36px;
                                     border-radius: Theme.radius_sm;
-                                    background: #0f172a;
-                                    border-width: ti_tname.has-focus ? 2px : 1px;
-                                    border-color: ti_tname.has-focus ? Theme.primary : Theme.border_highlight;
+                                    background: root.active_kb_target == "template_name" ? #162238 : #0f172a;
+                                    border-width: root.active_kb_target == "template_name" ? 2px : 1px;
+                                    border-color: root.active_kb_target == "template_name" ? Theme.primary : Theme.border_highlight;
+                                    clip: true;
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.open_keyboard("template_name", "Template Name", false);
+                                        }
+                                    }
+
                                     HorizontalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
-                                        Rectangle {
-                                            if root.edit_template_name_text == "" : Text {
-                                                width: 100%;
-                                                height: 100%;
-                                                text: "Template Name...";
-                                                color: Theme.text_muted;
-                                                font-size: 13px;
-                                                vertical-alignment: center;
-                                            }
-                                            ti_tname := TextInput {
-                                                width: 100%;
-                                                height: 100%;
-                                                text <=> root.edit_template_name_text;
-                                                single-line: true;
-                                                color: Theme.text_primary;
-                                                font-size: 13px;
-                                                font-weight: 700;
-                                                vertical-alignment: center;
-                                                accepted => {
-                                                    root.rename_template(root.edit_template_name_text);
-                                                }
-                                            }
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: root.edit_template_name_text == ""
+                                                ? (root.active_kb_target == "template_name" ? "|" : "Template Name...")
+                                                : (root.active_kb_target == "template_name" ? (root.edit_template_name_text + "|") : root.edit_template_name_text);
+                                            color: root.edit_template_name_text == ""
+                                                ? (root.active_kb_target == "template_name" ? Theme.primary : Theme.text_muted)
+                                                : Theme.text_primary;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
                                         }
                                     }
                                 }
@@ -1584,20 +1588,26 @@ export component AdminModal {
                                         width: 72px;
                                         height: 36px;
                                         border-radius: Theme.radius_sm;
-                                        background: Theme.surface;
-                                        border-width: ti_w.has-focus ? 2px : 1px;
-                                        border-color: ti_w.has-focus ? Theme.primary : Theme.border_highlight;
-                                        ti_w := TextInput {
-                                            text <=> root.edit_w_text;
-                                            input-type: number;
+                                        background: root.active_kb_target == "box_w" ? #162238 : Theme.surface;
+                                        border-width: root.active_kb_target == "box_w" ? 2px : 1px;
+                                        border-color: root.active_kb_target == "box_w" ? Theme.primary : Theme.border_highlight;
+                                        TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.open_keyboard("box_w", "Box Width (px)", true);
+                                            }
+                                        }
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: root.active_kb_target == "box_w" ? (root.edit_w_text + "|") : root.edit_w_text;
                                             color: Theme.text_primary;
                                             font-size: 13px;
+                                            font-weight: 700;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
-                                            single-line: true;
-                                            changed has-focus => {
-                                                editor_scope.box_size_focused = ti_w.has-focus || ti_h.has-focus;
-                                            }
                                         }
                                     }
                                     Text { text: "×"; color: Theme.text_secondary; font-size: 15px; vertical-alignment: center; }
@@ -1605,20 +1615,26 @@ export component AdminModal {
                                         width: 72px;
                                         height: 36px;
                                         border-radius: Theme.radius_sm;
-                                        background: Theme.surface;
-                                        border-width: ti_h.has-focus ? 2px : 1px;
-                                        border-color: ti_h.has-focus ? Theme.primary : Theme.border_highlight;
-                                        ti_h := TextInput {
-                                            text <=> root.edit_h_text;
-                                            input-type: number;
+                                        background: root.active_kb_target == "box_h" ? #162238 : Theme.surface;
+                                        border-width: root.active_kb_target == "box_h" ? 2px : 1px;
+                                        border-color: root.active_kb_target == "box_h" ? Theme.primary : Theme.border_highlight;
+                                        TouchArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.open_keyboard("box_h", "Box Height (px)", true);
+                                            }
+                                        }
+                                        Text {
+                                            width: 100%;
+                                            height: 100%;
+                                            text: root.active_kb_target == "box_h" ? (root.edit_h_text + "|") : root.edit_h_text;
                                             color: Theme.text_primary;
                                             font-size: 13px;
+                                            font-weight: 700;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
-                                            single-line: true;
-                                            changed has-focus => {
-                                                editor_scope.box_size_focused = ti_w.has-focus || ti_h.has-focus;
-                                            }
                                         }
                                     }
                                     KioskChipButton {

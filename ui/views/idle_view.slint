@@ -108,9 +108,9 @@ export component IdleView {
         VerticalLayout {
             y: 0px;
             width: 100%;
-            height: root.show_kb ? (parent.height - 304px) : parent.height;
+            height: root.show_kb ? (parent.height - 332px) : parent.height;
             alignment: center;
-            spacing: root.show_kb ? 12px : 18px;
+            spacing: root.show_kb ? 10px : 18px;
 
             // Brand / Title badge
             if !root.show_kb : HorizontalLayout {
@@ -624,6 +624,10 @@ export component IdleView {
             width: 100%;
             numeric_mode: root.active_input_field == 1;
             active_label: root.active_input_field == 1 ? "Phone (Optional)" : "Your Name *";
+            preview_text: root.active_input_field == 1 ? root.customer_phone : root.customer_name;
+            show_switch_button: true;
+            switch_button_text: "PHONE ->";
+            numeric_switch_text: "<- NAME";
             key_pressed(ch) => {
                 root.show_customer_name_error = false;
                 root.customer_key_input(root.active_input_field == 1, ch);
