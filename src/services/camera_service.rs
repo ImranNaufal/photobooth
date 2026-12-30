@@ -326,8 +326,11 @@ impl CameraProvider for Canon700dCamera {
             _ => return Err(anyhow::anyhow!("Unknown camera preset: {}", preset)),
         };
         let url = format!("{}/settings", self.base_url.trim_end_matches('/'));
-        let resp = self
-            .client
+        let settings_client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| self.client.clone());
+        let resp = settings_client
             .get(&url)
             .query(&[("iso", iso), ("av", av), ("tv", tv), ("wb", wb)])
             .send()

@@ -50,6 +50,7 @@ export component AppWindow inherits Window {
     in-out property <string> status_message: "";
     in-out property <bool> is_hardware_mode: false;
     in-out property <string> active_template_id: "default-4r-3pose";
+    in-out property <string> active_camera_preset: "";
     in-out property <string> printer_name: "DS-RX1";
     in-out property <int> countdown_seconds_setting: 3;
     in-out property <int> auto_return_seconds: 25;
@@ -419,6 +420,7 @@ export component AppWindow inherits Window {
         is_unlocked: root.admin_unlocked;
         is_hardware_mode: root.is_hardware_mode;
         active_template_id: root.active_template_id;
+        active_camera_preset: root.active_camera_preset;
         active_event_name: root.active_event_name;
         active_paper_size: root.active_paper_size;
         active_orientation: root.active_orientation;

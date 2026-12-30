@@ -6,6 +6,7 @@ export component AdminModal {
     in property <bool> is_unlocked: false;
     in property <bool> is_hardware_mode: false;
     in property <string> active_template_id: "default-4r-3pose";
+    in-out property <string> active_camera_preset: "";
     in property <string> active_event_name: "";
     in property <string> active_paper_size: "4R";
     in property <string> active_orientation: "Landscape";
@@ -456,6 +457,75 @@ export component AdminModal {
                 }
             }
 
+            // Setting 3b: Camera Exposure Preset (dedicated row with unmistakable active state)
+            Rectangle {
+                height: 62px;
+                border-radius: Theme.radius_md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    alignment: space-between;
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Camera Preset (Godox MS200)";
+                            color: Theme.text_primary;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.active_camera_preset == "indoor_day"
+                                ? "Active: Indoor Day • ISO 200 • f/5.6 • 1/160 • WB Flash"
+                                : (root.active_camera_preset == "indoor_night"
+                                    ? "Active: Indoor Night • ISO 400 • f/5.6 • 1/125 • WB Flash"
+                                    : "Tap a preset to apply ISO, Aperture, Shutter & Flash WB");
+                            color: root.active_camera_preset != "" ? #6ee7b7 : Theme.text_secondary;
+                            font-size: 12px;
+                            font-weight: root.active_camera_preset != "" ? 700 : 400;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: center;
+
+                        KioskChipButton {
+                            width: 132px;
+                            height: 36px;
+                            radius: Theme.radius_pill;
+                            text: root.active_camera_preset == "indoor_day" ? "✓ Indoor Day" : "Indoor Day";
+                            font_size: 12px;
+                            font-weight: 800;
+                            bg: root.active_camera_preset == "indoor_day" ? #059669 : #1e293b;
+                            hover_bg: root.active_camera_preset == "indoor_day" ? #047857 : #334155;
+                            pressed_bg: #065f46;
+                            border_col: root.active_camera_preset == "indoor_day" ? #34d399 : #475569;
+                            text_col: root.active_camera_preset == "indoor_day" ? #ffffff : #cbd5e1;
+                            clicked => { root.apply_camera_preset("indoor_day"); }
+                        }
+
+                        KioskChipButton {
+                            width: 138px;
+                            height: 36px;
+                            radius: Theme.radius_pill;
+                            text: root.active_camera_preset == "indoor_night" ? "✓ Indoor Night" : "Indoor Night";
+                            font_size: 12px;
+                            font-weight: 800;
+                            bg: root.active_camera_preset == "indoor_night" ? #059669 : #1e293b;
+                            hover_bg: root.active_camera_preset == "indoor_night" ? #047857 : #334155;
+                            pressed_bg: #065f46;
+                            border_col: root.active_camera_preset == "indoor_night" ? #34d399 : #475569;
+                            text_col: root.active_camera_preset == "indoor_night" ? #ffffff : #cbd5e1;
+                            clicked => { root.apply_camera_preset("indoor_night"); }
+                        }
+                    }
+                }
+            }
+
             // Setting 4: Hardware Diagnostics
             Rectangle {
                 height: 62px;
@@ -499,36 +569,6 @@ export component AdminModal {
                             border_col: #38bdf8;
                             text_col: #ffffff;
                             clicked => { root.show_live_camera = true; }
-                        }
-
-                        KioskChipButton {
-                            width: 106px;
-                            height: 36px;
-                            radius: Theme.radius_pill;
-                            text: "Indoor Day";
-                            font_size: 11px;
-                            font_weight: 800;
-                            bg: #1e3a8a;
-                            hover_bg: #1d4ed8;
-                            pressed_bg: #2563eb;
-                            border_col: #60a5fa;
-                            text_col: #eff6ff;
-                            clicked => { root.apply_camera_preset("indoor_day"); }
-                        }
-
-                        KioskChipButton {
-                            width: 112px;
-                            height: 36px;
-                            radius: Theme.radius_pill;
-                            text: "Indoor Night";
-                            font_size: 11px;
-                            font-weight: 800;
-                            bg: #312e81;
-                            hover_bg: #4338ca;
-                            pressed_bg: #4f46e5;
-                            border_col: #818cf8;
-                            text_col: #eef2ff;
-                            clicked => { root.apply_camera_preset("indoor_night"); }
                         }
 
                         KioskChipButton {

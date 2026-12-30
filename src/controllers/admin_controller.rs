@@ -364,6 +364,7 @@ impl AdminController {
     pub fn handle_apply_camera_preset(&self, preset: String) {
         let camera_provider = self.camera_provider.clone();
         let window_weak = self.window.clone();
+        let preset_for_ui = preset.clone();
         let _ = slint::invoke_from_event_loop({
             let win = window_weak.clone();
             move || {
@@ -378,12 +379,16 @@ impl AdminController {
             })
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("Preset task error: {}", e)));
+            let ok = res.is_ok();
             let msg = match res {
                 Ok(ok_msg) => ok_msg,
                 Err(e) => format!("Camera preset error: {}", e),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = window_weak.upgrade() {
+                    if ok {
+                        w.set_active_camera_preset(preset_for_ui.into());
+                    }
                     w.set_status_message(msg.into());
                 }
             });
