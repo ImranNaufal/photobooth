@@ -91,6 +91,7 @@ export component AdminModal {
     callback delete_event_template(string);
     callback change_countdown(int);
     callback test_camera();
+    callback apply_camera_preset(string);
     callback test_printer();
     callback check_for_updates();
     callback apply_update();
@@ -498,6 +499,36 @@ export component AdminModal {
                             border_col: #38bdf8;
                             text_col: #ffffff;
                             clicked => { root.show_live_camera = true; }
+                        }
+
+                        KioskChipButton {
+                            width: 106px;
+                            height: 36px;
+                            radius: Theme.radius_pill;
+                            text: "Indoor Day";
+                            font_size: 11px;
+                            font_weight: 800;
+                            bg: #1e3a8a;
+                            hover_bg: #1d4ed8;
+                            pressed_bg: #2563eb;
+                            border_col: #60a5fa;
+                            text_col: #eff6ff;
+                            clicked => { root.apply_camera_preset("indoor_day"); }
+                        }
+
+                        KioskChipButton {
+                            width: 112px;
+                            height: 36px;
+                            radius: Theme.radius_pill;
+                            text: "Indoor Night";
+                            font_size: 11px;
+                            font-weight: 800;
+                            bg: #312e81;
+                            hover_bg: #4338ca;
+                            pressed_bg: #4f46e5;
+                            border_col: #818cf8;
+                            text_col: #eef2ff;
+                            clicked => { root.apply_camera_preset("indoor_night"); }
                         }
 
                         KioskChipButton {

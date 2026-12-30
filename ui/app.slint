@@ -155,6 +155,7 @@ export component AppWindow inherits Window {
     callback save_settings(bool, string, string, int, bool, bool, bool);
     callback select_template_live(string);
     callback test_camera();
+    callback apply_camera_preset(string);
     callback test_printer();
     callback check_for_updates();
     callback apply_update();
@@ -528,6 +529,9 @@ export component AppWindow inherits Window {
         }
         test_camera => {
             root.test_camera();
+        }
+        apply_camera_preset(preset) => {
+            root.apply_camera_preset(preset);
         }
         test_printer => {
             root.test_printer();

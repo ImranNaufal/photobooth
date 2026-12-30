@@ -23,6 +23,11 @@ pub trait CameraProvider: Send + Sync {
 
     /// Optional hook to pause/stop live view between guest sessions
     fn stop_live_view(&self) {}
+
+    /// Optional hook to apply a camera exposure preset (e.g. "indoor_day", "indoor_night")
+    fn apply_camera_preset(&self, _preset: &str) -> anyhow::Result<String> {
+        Ok("Preset applied (mock)".to_string())
+    }
 }
 
 /// MockCamera provides procedural animated RGB8 frames for testing without camera hardware
@@ -311,6 +316,29 @@ impl CameraProvider for Canon700dCamera {
     fn stop_live_view(&self) {
         let url = format!("{}/liveview/stop", self.base_url.trim_end_matches('/'));
         let _ = self.client.get(&url).send();
+    }
+
+    fn apply_camera_preset(&self, preset: &str) -> anyhow::Result<String> {
+        self.ensure_bridge_running();
+        let (label, iso, av, tv, wb) = match preset {
+            "indoor_day" => ("Indoor Day", "200", "5.6", "1/160", "Flash"),
+            "indoor_night" => ("Indoor Night", "400", "5.6", "1/125", "Flash"),
+            _ => return Err(anyhow::anyhow!("Unknown camera preset: {}", preset)),
+        };
+        let url = format!("{}/settings", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .get(&url)
+            .query(&[("iso", iso), ("av", av), ("tv", tv), ("wb", wb)])
+            .send()
+            .map_err(|e| anyhow::anyhow!("CanonBridge /settings error: {}", e))?;
+        let status = resp.status();
+        let body = resp.text().unwrap_or_default();
+        if status.is_success() {
+            Ok(format!("{} applied ({})", label, body))
+        } else {
+            Err(anyhow::anyhow!("{} failed ({}): {}", label, status, body))
+        }
     }
 
     fn is_healthy(&self) -> bool {

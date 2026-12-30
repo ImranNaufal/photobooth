@@ -361,6 +361,35 @@ impl AdminController {
         });
     }
 
+    pub fn handle_apply_camera_preset(&self, preset: String) {
+        let camera_provider = self.camera_provider.clone();
+        let window_weak = self.window.clone();
+        let _ = slint::invoke_from_event_loop({
+            let win = window_weak.clone();
+            move || {
+                if let Some(w) = win.upgrade() {
+                    w.set_status_message("Applying camera preset...".into());
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                camera_provider.blocking_read().apply_camera_preset(&preset)
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("Preset task error: {}", e)));
+            let msg = match res {
+                Ok(ok_msg) => ok_msg,
+                Err(e) => format!("Camera preset error: {}", e),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = window_weak.upgrade() {
+                    w.set_status_message(msg.into());
+                }
+            });
+        });
+    }
+
     pub fn handle_test_camera(&self) {
         if self
             .is_testing_camera

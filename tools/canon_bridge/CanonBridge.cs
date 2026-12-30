@@ -736,6 +736,62 @@ namespace CanonBridge
                             }
                         }
                     }
+                    else if (path == "/settings")
+                    {
+                        string iso = query.ContainsKey("iso") ? query["iso"] : "";
+                        string av = query.ContainsKey("av") ? query["av"] : "";
+                        string tv = query.ContainsKey("tv") ? query["tv"] : "";
+                        string wb = query.ContainsKey("wb") ? query["wb"] : "";
+                        string err = null;
+                        string applied = "";
+                        SafeStaInvoke(() =>
+                        {
+                            if (_sdk == null || !_sdk.IsConnected)
+                            {
+                                err = "Camera not connected";
+                                return;
+                            }
+                            try
+                            {
+                                var sb = new StringBuilder();
+                                if (!string.IsNullOrEmpty(iso) && _sdk.IsoNumber != null)
+                                {
+                                    _sdk.IsoNumber.SetValue(iso);
+                                    sb.Append("ISO ").Append(iso).Append(" ");
+                                }
+                                if (!string.IsNullOrEmpty(av) && _sdk.FNumber != null)
+                                {
+                                    _sdk.FNumber.SetValue(av);
+                                    sb.Append("f/").Append(av).Append(" ");
+                                }
+                                if (!string.IsNullOrEmpty(tv) && _sdk.ShutterSpeed != null)
+                                {
+                                    _sdk.ShutterSpeed.SetValue(tv);
+                                    sb.Append(tv).Append(" ");
+                                }
+                                if (!string.IsNullOrEmpty(wb) && _sdk.WhiteBalance != null)
+                                {
+                                    _sdk.WhiteBalance.SetValue(wb);
+                                    sb.Append("WB:").Append(wb);
+                                }
+                                applied = sb.ToString().Trim();
+                                Log("Applied camera settings: " + applied);
+                            }
+                            catch (Exception ex)
+                            {
+                                err = ex.Message;
+                                Log("Apply camera settings error: " + ex.Message);
+                            }
+                        });
+                        if (err != null)
+                        {
+                            WriteHttpText(stream, 500, "Internal Server Error", err);
+                        }
+                        else
+                        {
+                            WriteHttpText(stream, 200, "OK", string.IsNullOrEmpty(applied) ? "No changes" : applied);
+                        }
+                    }
                     else if (path == "/printer/status")
                     {
                         string primary = query.ContainsKey("printer") ? query["printer"] : "";

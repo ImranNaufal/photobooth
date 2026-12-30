@@ -449,6 +449,12 @@ fn main() -> anyhow::Result<()> {
 
     {
         let ac = admin_controller.clone();
+        window.on_apply_camera_preset(move |preset| {
+            ac.handle_apply_camera_preset(preset.to_string());
+        });
+    }
+    {
+        let ac = admin_controller.clone();
         window.on_test_camera(move || {
             ac.handle_test_camera();
         });
