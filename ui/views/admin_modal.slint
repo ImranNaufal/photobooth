@@ -313,14 +313,14 @@ export component AdminModal {
 
         // View 2A: Unlocked - Hardware & Settings Configuration Panel
         if root.is_unlocked && !root.show_template_editor && !root.show_live_camera : VerticalLayout {
-            y: 96px;
+            y: root.status_message != "" ? 132px : 108px;
             width: 860px;
             x: (parent.width - self.width) / 2;
-            spacing: 10px;
+            spacing: 8px;
 
             // Setting 1: Hardware Mode Toggle
             Rectangle {
-                height: 62px;
+                height: 58px;
                 border-radius: Theme.radius_md;
                 background: Theme.surface;
                 border-width: 1px;
@@ -459,7 +459,7 @@ export component AdminModal {
 
             // Setting 3b: Camera Exposure Preset (dedicated row with unmistakable active state)
             Rectangle {
-                height: 62px;
+                height: 58px;
                 border-radius: Theme.radius_md;
                 background: Theme.surface;
                 border-width: 1px;
@@ -528,7 +528,7 @@ export component AdminModal {
 
             // Setting 4: Hardware Diagnostics
             Rectangle {
-                height: 62px;
+                height: 58px;
                 border-radius: Theme.radius_md;
                 background: Theme.surface;
                 border-width: 1px;
@@ -612,7 +612,7 @@ export component AdminModal {
 
             // Setting 5: Software Version & Internet Auto-Update
             Rectangle {
-                height: 62px;
+                height: 58px;
                 border-radius: Theme.radius_md;
                 background: Theme.surface;
                 border-width: 1px;
