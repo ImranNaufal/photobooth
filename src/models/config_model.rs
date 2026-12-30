@@ -31,6 +31,10 @@ pub struct AppConfig {
     pub print_high_quality: bool,
     #[serde(default)]
     pub active_event_id: String,
+    #[serde(default)]
+    pub cloud_qr_url: String,
+    #[serde(default)]
+    pub cloud_qr_key: String,
     #[serde(skip)]
     pub config_path: Option<std::path::PathBuf>,
 }
@@ -66,6 +70,8 @@ impl Default for AppConfig {
             allow_guest_layout_choice: true,
             print_high_quality: true,
             active_event_id: String::new(),
+            cloud_qr_url: String::new(),
+            cloud_qr_key: String::new(),
             config_path: None,
         }
     }

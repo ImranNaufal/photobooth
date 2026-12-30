@@ -64,6 +64,7 @@ fn main() -> anyhow::Result<()> {
 
     // 5. Initialize Embedded Local Web Server (Port 8080) for Real Guest Mobile Downloads
     let web_service = Arc::new(WebService::new(8080, session_model.clone()));
+    web_service.configure_cloud(config.cloud_qr_url.clone(), config.cloud_qr_key.clone());
     web_service.clone().start_background_server();
 
     // 6. Initialize Hardware / Mock / Laptop Webcam Providers

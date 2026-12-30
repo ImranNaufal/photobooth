@@ -974,6 +974,11 @@ impl BoothController {
 
                     let share_url_for_qr = share_url.clone();
                     let sm_for_db = session_model.clone();
+                    web_service.spawn_cloud_upload(
+                        session_id.clone(),
+                        composite_path.clone(),
+                        clean_name.clone(),
+                    );
                     let qr_res = tokio::task::spawn_blocking(move || {
                         let qr = QrService::generate_qr_rgb8(&share_url_for_qr, 320);
                         if let Err(e) = sm_for_db.create_session(&new_session) {

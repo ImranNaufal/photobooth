@@ -22,6 +22,8 @@ pub struct WebService {
     local_ip: IpAddr,
     port: u16,
     public_url: Arc<StdRwLock<Option<String>>>,
+    cloud_url: Arc<StdRwLock<Option<String>>>,
+    cloud_key: Arc<StdRwLock<Option<String>>>,
     session_model: Arc<SessionModel>,
 }
 
@@ -36,7 +38,24 @@ impl WebService {
             local_ip,
             port,
             public_url: Arc::new(StdRwLock::new(None)),
+            cloud_url: Arc::new(StdRwLock::new(None)),
+            cloud_key: Arc::new(StdRwLock::new(None)),
             session_model,
+        }
+    }
+
+    /// Configures permanent 24/7 Cloudflare R2 Worker gallery (optional).
+    pub fn configure_cloud(&self, url: String, key: String) {
+        let u = url.trim().trim_end_matches('/').to_string();
+        let k = key.trim().to_string();
+        if !u.is_empty() && !k.is_empty() {
+            info!("Cloud QR Gallery configured (24/7 permanent links): {}", u);
+            if let Ok(mut g) = self.cloud_url.write() {
+                *g = Some(u);
+            }
+            if let Ok(mut g) = self.cloud_key.write() {
+                *g = Some(k);
+            }
         }
     }
 
@@ -54,6 +73,11 @@ impl WebService {
     }
 
     pub fn get_share_url(&self, session_id: &str) -> String {
+        if let Ok(guard) = self.cloud_url.read() {
+            if let Some(ref base) = *guard {
+                return format!("{}/s/{}", base.trim_end_matches('/'), session_id);
+            }
+        }
         if let Ok(guard) = self.public_url.read() {
             if let Some(ref base) = *guard {
                 return format!("{}/s/{}", base.trim_end_matches('/'), session_id);
@@ -63,10 +87,172 @@ impl WebService {
     }
 
     pub fn is_public_tunnel_active(&self) -> bool {
+        if self.cloud_url.read().map(|g| g.is_some()).unwrap_or(false) {
+            return true;
+        }
         self.public_url
             .read()
             .map(|g| g.is_some())
             .unwrap_or(false)
+    }
+
+    /// Uploads a completed session (collage, thumbnails, raw poses, GIFs, meta.json)
+    /// to the permanent Cloudflare R2 Worker gallery in the background.
+    pub fn spawn_cloud_upload(
+        &self,
+        session_id: String,
+        composite_path: PathBuf,
+        customer_name: String,
+    ) {
+        let (base_url, upload_key) = match (
+            self.cloud_url.read().ok().and_then(|g| g.clone()),
+            self.cloud_key.read().ok().and_then(|g| g.clone()),
+        ) {
+            (Some(u), Some(k)) => (u, k),
+            _ => return,
+        };
+
+        tokio::task::spawn_blocking(move || {
+            let client = match reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+
+            let put_bytes = |name: &str, content_type: &str, bytes: Vec<u8>| -> bool {
+                let url = format!("{}/api/upload/{}/{}", base_url, session_id, name);
+                match client
+                    .put(&url)
+                    .header("X-Upload-Key", &upload_key)
+                    .header("Content-Type", content_type)
+                    .body(bytes)
+                    .send()
+                {
+                    Ok(r) if r.status().is_success() => true,
+                    Ok(r) => {
+                        warn!("Cloud QR upload {} returned {}", name, r.status());
+                        false
+                    }
+                    Err(e) => {
+                        warn!("Cloud QR upload {} failed: {}", name, e);
+                        false
+                    }
+                }
+            };
+
+            let make_thumb = |path: &StdPath, max_dim: u32, q: u8| -> Option<Vec<u8>> {
+                let img = image::open(path).ok()?;
+                let resized = if img.width() > max_dim || img.height() > max_dim {
+                    img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                let mut buf = Vec::new();
+                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q);
+                enc.encode_image(&resized).ok()?;
+                Some(buf)
+            };
+
+            // 1. Collage + fast preview thumbnail
+            let mut has_collage_thumb = false;
+            if let Ok(bytes) = std::fs::read(&composite_path) {
+                put_bytes("collage.jpg", "image/jpeg", bytes);
+            }
+            if let Some(thumb) = make_thumb(&composite_path, 960, 82) {
+                has_collage_thumb = put_bytes("collage_thumb.jpg", "image/jpeg", thumb);
+            }
+
+            // 2. Raw poses + pose thumbnails
+            let mut uploaded_raws: Vec<u8> = Vec::new();
+            let comp_dir = composite_path.parent().map(|p| p.to_path_buf());
+            if let Some(ref cdir) = comp_dir {
+                if let Some(event_dir) = cdir.parent() {
+                    for pose in 1..=3u8 {
+                        let raw_path = event_dir
+                            .join("raw")
+                            .join(format!("session_{}_pose_{}.jpg", session_id, pose));
+                        if raw_path.exists() {
+                            if let Some(thumb) = make_thumb(&raw_path, 640, 78) {
+                                put_bytes(&format!("pose_thumb_{}.jpg", pose), "image/jpeg", thumb);
+                            }
+                            if let Ok(bytes) = std::fs::read(&raw_path) {
+                                if put_bytes(&format!("pose_{}.jpg", pose), "image/jpeg", bytes) {
+                                    uploaded_raws.push(pose);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Moment GIFs (first pass immediately, then retry missing pose #3 GIF after 8s)
+            let mut uploaded_gifs: Vec<u8> = Vec::new();
+            let upload_meta = |gifs: &[u8], raws: &[u8]| {
+                let meta = serde_json::json!({
+                    "customer_name": customer_name,
+                    "has_collage_thumb": has_collage_thumb,
+                    "gifs": gifs,
+                    "raws": raws,
+                });
+                if let Ok(body) = serde_json::to_vec(&meta) {
+                    put_bytes("meta.json", "application/json", body);
+                }
+            };
+
+            if let Some(ref cdir) = comp_dir {
+                for pose in 1..=3u8 {
+                    let gif_path =
+                        cdir.join(format!("session_{}_pose_{}.gif", session_id, pose));
+                    if gif_path.exists() {
+                        if let Ok(bytes) = std::fs::read(&gif_path) {
+                            if put_bytes(&format!("moment_{}.gif", pose), "image/gif", bytes) {
+                                uploaded_gifs.push(pose);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Publish meta.json right away so guests scanning immediately see collage + raw + ready GIFs
+            upload_meta(&uploaded_gifs, &uploaded_raws);
+            info!(
+                "Cloud QR uploaded session {} (raws={:?}, gifs={:?})",
+                session_id, uploaded_raws, uploaded_gifs
+            );
+
+            // Second quick pass for pose #3 GIF that finishes encoding slightly after composite
+            if uploaded_gifs.len() < 3 {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                let mut added = false;
+                if let Some(ref cdir) = comp_dir {
+                    for pose in 1..=3u8 {
+                        if uploaded_gifs.contains(&pose) {
+                            continue;
+                        }
+                        let gif_path =
+                            cdir.join(format!("session_{}_pose_{}.gif", session_id, pose));
+                        if gif_path.exists() {
+                            if let Ok(bytes) = std::fs::read(&gif_path) {
+                                if put_bytes(&format!("moment_{}.gif", pose), "image/gif", bytes) {
+                                    uploaded_gifs.push(pose);
+                                    added = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if added {
+                    uploaded_gifs.sort();
+                    upload_meta(&uploaded_gifs, &uploaded_raws);
+                    info!(
+                        "Cloud QR updated session {} with late GIFs: {:?}",
+                        session_id, uploaded_gifs
+                    );
+                }
+            }
+        });
     }
 
     pub fn start_background_server(self: Arc<Self>) {
