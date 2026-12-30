@@ -1,4 +1,4 @@
-use axum::{
+﻿use axum::{
     body::Body,
     extract::{Path, State},
     http::{header, Response, StatusCode},
@@ -82,7 +82,9 @@ impl WebService {
                 .route("/api/logs", get(handle_logs_api))
                 .route("/s/:id", get(handle_share_page))
                 .route("/photo/:id", get(handle_photo))
+                .route("/photo_thumb/:id", get(handle_photo_thumb))
                 .route("/download/:id", get(handle_download))
+                .route("/download_all/:id", get(handle_download_all))
                 .route("/gif/:id", get(handle_gif_photo))
                 .route("/gif_download/:id", get(handle_gif_download))
                 .route("/gif/:id/:pose", get(handle_gif_pose_photo))
@@ -194,7 +196,7 @@ fn run_cloudflared_supervisor(port: u16, public_url: Arc<StdRwLock<Option<String
                     for line_res in reader.lines() {
                         if let Ok(line) = line_res {
                             if let Some(url) = extract_trycloudflare_url(&line) {
-                                info!("🌐 Public QR Tunnel ready: {}", url);
+                                info!("ðŸŒ Public QR Tunnel ready: {}", url);
                                 if let Ok(mut guard) = public_url.write() {
                                     *guard = Some(url);
                                 }
@@ -234,7 +236,7 @@ async fn handle_root() -> Html<&'static str> {
 </head>
 <body>
     <div class="card">
-        <h1>📸 Poketbooth</h1>
+        <h1>ðŸ“¸ Poketbooth</h1>
         <p>Your photos will appear here after your session!</p>
     </div>
 </body>
@@ -398,15 +400,18 @@ async fn handle_share_page(
     let subtitle = if customer_name.trim().is_empty() {
         "Save your print collage, animated moment GIFs & original DSLR shots below".to_string()
     } else {
-        format!("Prepared for <strong>{}</strong> — save your photos &amp; GIFs below", html_escape(customer_name.trim()))
+        format!("Prepared for <strong>{}</strong> â€” save your photos &amp; GIFs below", html_escape(customer_name.trim()))
     };
 
     let mut gif_cards = String::new();
     for pose in existing_gif_poses {
         gif_cards.push_str(&format!(
             r#"<div class="raw-card">
-                <img src="/gif/{id}/{pose}" alt="Moment {pose}" loading="lazy">
-                <a href="/gif_download/{id}/{pose}" class="btn-sm btn-gif-sm" download="poketbooth_{id}_moment_{pose}.gif">🎞 GIF #{pose}</a>
+                <div class="gif-poster" data-gif="/gif/{id}/{pose}" onclick="playGif(this)">
+                    <img src="/raw_thumb/{id}/{pose}" alt="Moment {pose}" loading="lazy">
+                    <span class="play-badge">â–¶ Play</span>
+                </div>
+                <a href="/gif_download/{id}/{pose}" class="btn-sm btn-gif-sm" download="poketbooth_{id}_moment_{pose}.gif">â¬‡ GIF #{pose}</a>
             </div>"#,
             id = sanitized_id,
             pose = pose
@@ -430,7 +435,7 @@ async fn handle_share_page(
         raw_cards.push_str(&format!(
             r#"<div class="raw-card">
                 <img src="/raw_thumb/{id}/{pose}" alt="Pose {pose}" loading="lazy">
-                <a href="/raw_download/{id}/{pose}" class="btn-sm" download="pose_{pose}_{id}.jpg">⬇ Pose {pose}</a>
+                <a href="/raw_download/{id}/{pose}" class="btn-sm" download="pose_{pose}_{id}.jpg">â¬‡ Pose {pose}</a>
             </div>"#,
             id = sanitized_id,
             pose = pose
@@ -533,6 +538,41 @@ async fn handle_share_page(
             background: linear-gradient(135deg, #0EA5E9 0%, #6366F1 100%);
             box-shadow: 0 8px 20px rgba(14, 165, 233, 0.3);
         }}
+        .btn-zip {{
+            background: linear-gradient(135deg, #059669 0%, #10B981 100%);
+            box-shadow: 0 8px 20px rgba(16, 185, 129, 0.3);
+            margin-top: 10px;
+        }}
+        .hint {{
+            font-size: 11px;
+            color: #94A3B8;
+            margin-top: 10px;
+            line-height: 1.4;
+        }}
+        .gif-poster {{
+            position: relative;
+            cursor: pointer;
+            border-radius: 8px;
+            overflow: hidden;
+            margin-bottom: 6px;
+        }}
+        .gif-poster img {{
+            margin-bottom: 0 !important;
+        }}
+        .play-badge {{
+            position: absolute;
+            bottom: 6px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(15, 23, 42, 0.85);
+            color: #F8FAFC;
+            font-size: 10px;
+            font-weight: 800;
+            padding: 3px 8px;
+            border-radius: 999px;
+            border: 1px solid rgba(255,255,255,0.2);
+            white-space: nowrap;
+        }}
         .btn:active {{ transform: scale(0.98); opacity: 0.9; }}
         .raw-grid {{
             display: grid;
@@ -579,23 +619,51 @@ async fn handle_share_page(
 <body>
     <div class="container">
         <div class="header">
-            <h1>✨ YOUR MEMORIES ARE READY! ✨</h1>
+            <h1>âœ¨ YOUR MEMORIES ARE READY! âœ¨</h1>
             <p>{subtitle}</p>
         </div>
 
         <div class="section-card">
             <div class="section-title">1. Print Collage</div>
             <div class="preview-wrapper">
-                <img src="/photo/{id}" alt="Poketbooth Composite Photo" loading="lazy">
+                <img src="/photo_thumb/{id}" alt="Poketbooth Composite Photo" loading="eager">
             </div>
             <a href="/download/{id}" class="btn" download="poketbooth_{id}.jpg">
-                📥 Save Print Collage
+                ðŸ“¥ Save Print Collage (HD)
             </a>
+            <a href="/download_all/{id}" class="btn btn-zip" download="poketbooth_{id}_all.zip">
+                ðŸ“¦ Save All Photos &amp; GIFs (ZIP)
+            </a>
+            <div class="hint">
+                iPhone: tap <strong>Save</strong> â†’ Download, or long-press the photo â†’ <strong>Save to Photos</strong>.<br>
+                Tap any GIF card below to preview animation.
+            </div>
         </div>
 
         {gif_section}
 
         {raw_section}
+
+        <script>
+        function playGif(el) {{
+            if (el.dataset.playing === '1') return;
+            el.dataset.playing = '1';
+            var badge = el.querySelector('.play-badge');
+            if (badge) badge.textContent = 'Loading...';
+            var img = el.querySelector('img');
+            var src = el.dataset.gif;
+            var loader = new Image();
+            loader.onload = function() {{
+                img.src = src;
+                if (badge) badge.remove();
+            }};
+            loader.onerror = function() {{
+                el.dataset.playing = '0';
+                if (badge) badge.textContent = 'Retry â–¶';
+            }};
+            loader.src = src;
+        }}
+        </script>
 
         <div class="footer">
             Poketbooth &bull; Studio Print &amp; Original DSLR Quality
@@ -976,12 +1044,12 @@ async fn handle_logs_page() -> Html<String> {
     <div class="container">
         <div class="header">
             <div class="title">
-                <h1>📸 Poketbooth Diagnostics <span class="badge">LIVE</span></h1>
-                <p>Real-time terminal stream from remote kiosk • Auto-refreshes every 3s</p>
+                <h1>ðŸ“¸ Poketbooth Diagnostics <span class="badge">LIVE</span></h1>
+                <p>Real-time terminal stream from remote kiosk â€¢ Auto-refreshes every 3s</p>
             </div>
             <div class="actions">
-                <button onclick="location.reload()">🔄 Refresh</button>
-                <a href="/logs/raw">📥 Download .log</a>
+                <button onclick="location.reload()">ðŸ”„ Refresh</button>
+                <a href="/logs/raw">ðŸ“¥ Download .log</a>
             </div>
         </div>
         <div class="log-box" id="logBox">
@@ -1026,4 +1094,210 @@ async fn handle_logs_page() -> Html<String> {
     );
 
     Html(html)
+}
+
+async fn handle_photo_thumb(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    let path = resolve_composite_path_existing(sm, sanitized_id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    let thumb_bytes = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let img = image::open(&path).ok()?;
+        let resized = if img.width() > 960 || img.height() > 960 {
+            img.resize(960, 960, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
+        let mut buf = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82);
+        enc.encode_image(&resized).ok()?;
+        Some(buf)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    match thumb_bytes {
+        Some(data) => Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(data))
+            .unwrap()),
+        None => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn handle_download_all(
+    State(sm): State<Arc<SessionModel>>,
+    Path(id): Path<String>,
+) -> Result<Response<Body>, StatusCode> {
+    let sanitized_id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+
+    let id_for_bg = sanitized_id.clone();
+    let zip_bytes = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+
+        if let Ok(Some(session)) = sm.get_session(&id_for_bg) {
+            let comp = PathBuf::from(&session.composite_path);
+            if comp.exists() {
+                if let Ok(bytes) = std::fs::read(&comp) {
+                    entries.push(("collage.jpg".to_string(), bytes));
+                }
+            }
+            if let Some(comp_dir) = comp.parent() {
+                for pose in 1..=3u8 {
+                    let gif_path =
+                        comp_dir.join(format!("session_{}_pose_{}.gif", id_for_bg, pose));
+                    if gif_path.exists() {
+                        if let Ok(bytes) = std::fs::read(&gif_path) {
+                            entries.push((format!("moment_{}.gif", pose), bytes));
+                        }
+                    }
+                }
+                if let Some(event_dir) = comp_dir.parent() {
+                    for pose in 1..=3u8 {
+                        let raw_path = event_dir
+                            .join("raw")
+                            .join(format!("session_{}_pose_{}.jpg", id_for_bg, pose));
+                        if raw_path.exists() {
+                            if let Ok(bytes) = std::fs::read(&raw_path) {
+                                entries.push((format!("pose_{}.jpg", pose), bytes));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if entries.is_empty() {
+            return None;
+        }
+        Some(build_zip_store(&entries))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(StatusCode::NOT_FOUND)?;
+
+    let filename = format!(
+        "attachment; filename=\"poketbooth_{}_all.zip\"",
+        sanitized_id
+    );
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, filename)
+        .body(Body::from(zip_bytes))
+        .unwrap())
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Builds a valid ZIP archive using STORE (method 0) â€” zero CPU overhead for JPEGs & GIFs.
+fn build_zip_store(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        let size = data.len() as u32;
+
+        // Local file header (30 bytes + filename)
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method: STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes()); // compressed size
+        out.extend_from_slice(&size.to_le_bytes()); // uncompressed size
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory file header (46 bytes + filename)
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central.extend_from_slice(&0u16.to_le_bytes()); // method: STORE
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+
+    // End of central directory record (22 bytes)
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_crc32_and_build_zip_store() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let zip = build_zip_store(&[
+            ("collage.jpg".to_string(), b"FAKEJPEG".to_vec()),
+            ("moment_1.gif".to_string(), b"GIF89a".to_vec()),
+        ]);
+        // Starts with local file header signature PK\x03\x04
+        assert_eq!(&zip[0..4], &[0x50, 0x4B, 0x03, 0x04]);
+        // Ends with EOCD signature PK\x05\x06 at len - 22
+        let eocd = &zip[zip.len() - 22..];
+        assert_eq!(&eocd[0..4], &[0x50, 0x4B, 0x05, 0x06]);
+        assert_eq!(u16::from_le_bytes([eocd[8], eocd[9]]), 2);
+        assert_eq!(u16::from_le_bytes([eocd[10], eocd[11]]), 2);
+    }
 }
